@@ -1,0 +1,108 @@
+name: Public campus model
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/model-hourly.yml'
+      - 'scripts/build_public_model.py'
+      - 'scripts/test_public_model.py'
+      - 'scripts/public-model-sources.json'
+      - 'model/rnimu.forma'
+      - 'model/ATTRIBUTION.txt'
+      - 'forma/forma'
+      - 'scripts/*pilot*'
+      - 'scripts/invite.sh'
+      - 'scripts/pages_group.py'
+      - 'service/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-campus-model-main
+  cancel-in-progress: false
+
+jobs:
+  service-tests:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: ${{ github.workspace }}/service
+      RNIMU_PROJECT_ROOT: ${{ github.workspace }}
+      FORMA: ${{ github.workspace }}/forma/forma
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          python -m pip install -r service/requirements-test.txt
+          echo 'f746dc80c35120c52539c4c85950b7e877a770a447d2eabd75e1937aa2159e31  forma/forma' | sha256sum --check
+          chmod +x forma/forma
+      - name: Test the participant service
+        working-directory: service
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Test reconstruction and strict Forma export
+        working-directory: service
+        run: python -m unittest discover -s reconstruction -p 'test_*.py' -v
+
+  model:
+    needs: service-tests
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.service-tests.result == 'success' ||
+       (github.event_name == 'schedule' && needs.service-tests.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: ${{ github.workspace }}/service
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install model dependencies
+        run: >-
+          python -m pip install --only-binary=:all: numpy==2.2.6 opencv-python-headless==4.12.0.88 pillow==11.3.0
+      - name: Check geometry engine and run offline acceptance tests
+        run: |
+          echo 'f746dc80c35120c52539c4c85950b7e877a770a447d2eabd75e1937aa2159e31  forma/forma' | sha256sum --check
+          chmod +x forma/forma
+          python -m unittest discover -s scripts -p 'test_public_model.py' -v
+      - name: Build from the reviewed public catalog
+        run: python scripts/build_public_model.py --output "$RUNNER_TEMP/public-model"
+      - name: Report model status
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ["RUNNER_TEMP"]) / "public-model/report.json").read_text())
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("### Public campus model", file=out)
+              print(f"Status **{report['status']}** · {report['source_count']} public source(s) · "
+                    f"{report['voxel_count']} registered cells · {len(report['excluded'])} excluded source(s)", file=out)
+              print(f"\nVersion `{report['version']}`", file=out)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-campus-model
+          path: |
+            ${{ runner.temp }}/public-model/campus.glb
+            ${{ runner.temp }}/public-model/layer.json
+            ${{ runner.temp }}/public-model/report.json
+            ${{ runner.temp }}/public-model/ATTRIBUTION.txt
+          if-no-files-found: error
+          retention-days: 1
