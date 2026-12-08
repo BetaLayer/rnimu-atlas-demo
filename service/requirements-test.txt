@@ -1,0 +1,2 @@
+-r requirements.txt
+Shapely>=2.1,<3

@@ -1,0 +1,12 @@
+{
+  "name": "Закрытый атлас РНИМУ",
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "vscode",
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": { "label": "Атлас РНИМУ · /atlas", "onAutoForward": "notify", "protocol": "http" }
+  },
+  "otherPortsAttributes": { "onAutoForward": "ignore" },
+  "postCreateCommand": "bash scripts/start-pilot.sh --install",
+  "postStartCommand": "bash scripts/start-pilot.sh"
+}

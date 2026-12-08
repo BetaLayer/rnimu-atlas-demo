@@ -1,0 +1,13 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="same-origin"><title>Вход в атлас РНИМУ</title>
+<style>*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#e8e9df;color:#1b352c;font:16px/1.5 system-ui,sans-serif;padding:20px}main{width:min(100%,440px);padding:clamp(24px,7vw,46px);background:#fbfaf4;border:1px solid #bac2b4;border-radius:12px}h1{font-size:clamp(28px,6vw,42px);line-height:1.04;margin:0 0 16px;letter-spacing:-.04em}p{color:#49584e}label{display:block;font-weight:650;margin-top:24px}input,button{width:100%;font:inherit;border-radius:6px;padding:12px 14px}input{margin:6px 0 16px;border:1px solid #849b89;background:white}button{border:0;background:#235c45;color:white;font-weight:650;cursor:pointer}[role=alert]{color:#972d28}</style></head>
+<body><main><h1>Атлас съёмок РНИМУ</h1><p>Введите код приглашения от куратора или одноразовый код из своего профиля на другом устройстве.</p>ERROR_MESSAGE<form method="post" action="JOIN_ACTION"><label for="code">Код входа</label><input id="code" name="code" type="password" maxlength="96" required autocomplete="off" spellcheck="false"><button>Войти в атлас</button></form>
+<section TELEGRAM_HIDDEN><p>Уже привязали Telegram в профиле?</p><button type="button" id="telegram">Войти через Архо</button><p id="telegram-message" role="status"></p></section></main>
+<script>document.getElementById('telegram').addEventListener('click',async function(){
+  const message=document.getElementById('telegram-message'); this.disabled=true;
+  try{
+    const response=await fetch('/api/auth/telegram/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'login'})});
+    const data=await response.json();
+    if(response.ok)location.assign(data.url); else message.textContent=data.detail||'Не удалось начать вход.';
+  }catch{message.textContent='Не удалось связаться с атласом. Попробуйте ещё раз.';}
+  finally{this.disabled=false;}
+});</script></body></html>

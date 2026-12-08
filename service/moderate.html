@@ -1,0 +1,20 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Проверка снимков · РНИМУ</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;background:#f5f4ed;color:#173c31;margin:0;padding:24px}main{max-width:980px;margin:auto}h1{font-size:clamp(24px,4vw,36px)}a{color:#235841}header{display:flex;align-items:center;justify-content:space-between}article{border-top:1px solid #bec7bf;padding:18px 0;display:grid;grid-template-columns: minmax(150px,33%) 1fr;gap:20px}img{width:100%;height:auto;max-height:260px;object-fit:contain;background:#e4e6dc}input,select,button{font:inherit;padding:6px;border:1px solid #aeb9af;border-radius:4px}label{display:flex;flex-direction:column}form{display:flex;gap:8px;flex-wrap:wrap}form input{width:85px}form [name=reason]{width:min(320px,75vw)}button{cursor:pointer;background:white}button[type=submit]{background:#235841;color:white}#status{min-height:1.5em;color:#733}p{margin:.5em 0}@media(max-width:600px){article{grid-template-columns:1fr}body{padding:14px}}</style></head>
+<body><main><header><h1>Проверка снимков</h1><a href="/">В атлас</a></header><label>Статус <select id="filter"><option value="">Все заявки</option><option value="review">Противоречия</option><option value="unverified">Мало данных</option><option value="verified">Подтверждённые</option></select></label><p id="status" role="status"></p><section id="queue"></section><button id="back">Назад</button> <button id="next">Дальше</button></main>
+<script>
+const $=q=>document.querySelector(q),el=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e};
+let offset=0;
+async function api(url,params){const r=await fetch(url,params);const d=await r.json();if(!r.ok)throw Error(d.detail||'Не удалось выполнить операцию.');return d;}
+function field(form,name,label,val){const l=el('label',label),i=el('input');i.name=name;i.value=val;i.required=true;l.append(i);form.append(l);return i;}
+async function load(){
+ try{const data=await api('/api/submissions?limit=30&offset='+offset+'&status='+encodeURIComponent($('#filter').value));$('#queue').replaceChildren();$('#status').textContent='Найдено заявок: '+data.total;$('#next').disabled=offset+data.items.length>=data.total;$('#back').disabled=!offset;
+ for(const r of data.items){const a=el('article'),img=el('img');img.src=r.preview_url;img.loading='lazy';img.alt='Превью предоставленного кадра';a.append(img);const info=el('div');a.append(info);
+ info.append(el('strong',r.id.slice(0,8)+' · '+r.status),el('p',r.reason),el('p','Исходная метка '+r.level+' / '+r.x+', '+r.z+' → '+r.target_x+', '+r.target_z));if(r.source)info.append(el('p',r.source));
+ const f=el('form'),level=el('select');level.name='level';for(const val of ['outside','1','2','3','4']){const op=el('option',val==='outside'?'Улица':'Этаж '+val);op.value=val;level.append(op);}level.value=r.verified_level||r.level;const l=el('label','Уровень');l.append(level);f.append(l);
+ for(const [k,text] of [['x','Камера X'],['z','Камера Z'],['target_x','Цель X'],['target_z','Цель Z']]){const i=field(f,k,text,r['verified_'+k]??r[k]);i.type='number';i.step='any';}
+ field(f,'reason','Основание решения','');for(const [v,t] of [['verify','Подтвердить'],['reject','Отклонить']]){const b=el('button',t);b.type='submit';b.value=v;f.append(b);}
+ f.onsubmit=async ev=>{ev.preventDefault();const p=Object.fromEntries(new FormData(f));p.action=ev.submitter.value;p.revision=r.revision;try{await api('/api/submissions/'+r.id+'/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});await load();}catch(e){$('#status').textContent=e.message;}};
+ info.append(f);$('#queue').append(a);}}catch(e){$('#status').textContent=e.message;}
+}
+$('#back').onclick=()=>{offset=Math.max(0,offset-30);load()};$('#next').onclick=()=>{offset+=30;load()};$('#filter').onchange=()=>{offset=0;load()};load();
+</script></body></html>

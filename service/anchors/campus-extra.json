@@ -1,0 +1,104 @@
+[
+  {
+    "id": "hall-consilium-archival",
+    "path": "mural.npz",
+    "quad_xyz": [
+      [
+        143,
+        14,
+        10.925
+      ],
+      [
+        98,
+        14,
+        10.925
+      ],
+      [
+        98,
+        8,
+        10.925
+      ],
+      [
+        143,
+        8,
+        10.925
+      ]
+    ],
+    "zone": "inside",
+    "floor": 2,
+    "surface_id": "hall_mural",
+    "reference_group": "commons:77971429",
+    "camera_volume": {
+      "min": [
+        95,
+        7.5,
+        0
+      ],
+      "max": [
+        146,
+        14,
+        11.1
+      ],
+      "zone": "inside",
+      "floor": 2
+    },
+    "model_uncertainty_m": 2,
+    "source": "https://commons.wikimedia.org/?curid=77971429",
+    "title": "Консилиум великих врачей",
+    "photographer": "Parshukov 2019",
+    "license": "CC BY-SA 4.0, фотография",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "provenance": "Фотография выпрямлена, небольшие закрытые участки орнамента восстановлены в предыдущем выпуске. Признаки рассчитаны по panel-photo.jpg. Авторы росписи Л. Полищук, С. Щербинина."
+  },
+  {
+    "id": "library-entrance-mosaic",
+    "path": "library-entry.npz",
+    "quad_xyz": [
+      [
+        98.1,
+        17.25,
+        -35.4
+      ],
+      [
+        98.1,
+        17.25,
+        -79.6
+      ],
+      [
+        98.1,
+        5.5,
+        -79.6
+      ],
+      [
+        98.1,
+        5.5,
+        -35.4
+      ]
+    ],
+    "zone": "outside",
+    "floor": null,
+    "surface_id": "library_entry_mosaic",
+    "reference_group": "moskva.pictures:2022-05-01",
+    "camera_volume": {
+      "min": [
+        100,
+        -0.5,
+        -93
+      ],
+      "max": [
+        173,
+        6,
+        -13
+      ],
+      "zone": "outside",
+      "floor": null
+    },
+    "model_uncertainty_m": 3,
+    "source": "https://commons.wikimedia.org/?curid=117894828",
+    "title": "Верхнее поле входного фасада библиотеки",
+    "photographer": "moskva.pictures",
+    "license": "CC BY 4.0, фотография",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "provenance": "Контроль по четырём углам верхней призмы. Длина стороны 44,2 м из обследования, отметки по существующей сцене. Фотография кадрирована и выпрямлена, в сервисе сохранены признаки. GPS снимка использован только для внешней проверки."
+  }
+]

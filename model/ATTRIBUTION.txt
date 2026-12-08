@@ -1,0 +1,18 @@
+Атлас РНИМУ. Поэтажная геометрия главного учебного корпуса, этажи 1–4.
+
+Источник геометрии: демоверсия PirogovCraft, репозиторий betalayer/rnimu-atlas-demo.
+https://betalayer.github.io/rnimu-atlas-demo/
+Зафиксированная версия HTML:
+https://github.com/betalayer/rnimu-atlas-demo/blob/a09deba5dc3e0f7c22e47dca4096a7938bc26b8e/index.html
+SHA-256 index.html: 05197709443809b2d606f66d0d50d0c971a7d5c371c90ce3524aaed23e9b9fa6
+
+Поэтажные геометрические сведения в демоверсии восходят к неофициальной схеме
+«Карта РНИМУ new unoff.pdf», листы 1–4. В исходнике атласа автор схемы не указан.
+Подготовка этого макета: горизонтальные треугольники групп floor и partition
+превращены в замкнутые объёмные плиты и низкие перегородки для Forma.
+
+Горизонтальный масштаб главного корпуса в исходном атласе соотнесён с контуром
+OpenStreetMap. © участники OpenStreetMap. Картографические данные — ODbL 1.0.
+https://www.openstreetmap.org/relation/157751
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/

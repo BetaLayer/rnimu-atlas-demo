@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#163e37" />
+    <title>Карта съёмки · Атлас РНИМУ</title>
+    <link rel="icon" href="/static/atlas.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script type="module" src="/static/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">К содержанию</a>
+    <header class="sitebar">
+      <div class="shell nav-inner">
+        <a href="#map" class="brand" aria-label="Атлас РНИМУ, карта"
+          ><img src="/static/atlas.svg" alt="" width="34" height="34" /><span>Атлас РНИМУ</span></a
+        >
+        <nav aria-label="Разделы">
+          <a href="#map" id="nav-map" aria-current="page">Карта</a
+          ><a href="#submissions" id="nav-feed">Мои заявки</a>
+          <a href="/atlas">Атлас и рейтинг</a>
+        </nav>
+        <button id="help" aria-label="О проекте и доступе" class="plain icon-label">
+          <span data-icon="info"></span><span class="help-caption">О проекте</span>
+        </button>
+      </div>
+    </header>
+    <main id="main" class="shell">
+      <div class="intro">
+        <div>
+          <p class="place"><span data-icon="pin"></span> Москва · Пироговский университет</p>
+          <h1 id="page-title">Карта съёмки</h1>
+          <p id="subtitle">Выберите точку кампуса и добавьте ракурс для 3D-модели.</p>
+        </div>
+        <button id="new-submission" class="primary"><span data-icon="camera"></span>Добавить снимок</button>
+      </div>
+      <div id="global-error" role="alert" hidden></div>
+      <section id="map-screen" aria-label="Карта и рекомендации">
+        <div class="workspace">
+          <div class="map-column">
+            <div class="atlas-tools">
+              <div class="view-tabs" role="group" aria-label="Вид карты">
+                <button id="view-plan" type="button" aria-pressed="true">
+                  <span data-icon="map"></span>План
+                </button>
+                <button id="view-3d" type="button" aria-pressed="false">
+                  <span data-icon="cube"></span>3D
+                </button>
+              </div>
+              <form id="landmark-search" role="search" autocomplete="off">
+                <span data-icon="search"></span
+                ><input
+                  id="landmark-query"
+                  type="search"
+                  aria-label="Найти кафедру, кабинет или ориентир"
+                  placeholder="Кафедра, кабинет, ориентир"
+                  aria-controls="landmark-results"
+                />
+                <div id="landmark-results" aria-label="Ориентиры" hidden></div>
+              </form>
+            </div>
+            <div id="landmark-choice" hidden>
+              <div><strong id="landmark-name"></strong><small id="landmark-note"></small></div>
+              <button
+                type="button"
+                id="clear-landmark"
+                class="ghost-square"
+                aria-label="Снять выделение ориентира"
+              >
+                <span data-icon="x"></span>
+              </button>
+            </div>
+            <div class="map-frame">
+              <div class="map-top">
+                <div class="level-controls">
+                  <button id="outside-btn" aria-pressed="true" class="map-switch">
+                    <span data-icon="campus"></span>Улица</button
+                  ><label class="floor-select"
+                    ><span data-icon="layers"></span
+                    ><select id="floor" aria-label="Выбрать этаж">
+                      <option value="">Этажи</option>
+                      <option value="1">Этаж 1</option>
+                      <option value="2">Этаж 2</option>
+                      <option value="3">Этаж 3</option>
+                      <option value="4">Этаж 4</option>
+                    </select></label
+                  >
+                </div>
+                <button
+                  id="fit"
+                  class="map-square"
+                  aria-label="Показать всю схему"
+                  title="Показать всю схему"
+                >
+                  <span data-icon="fit"></span>
+                </button>
+              </div>
+              <svg
+                id="map"
+                role="group"
+                aria-label="Интерактивная схема. Для точных отметок можно ввести координаты в форме."
+                tabindex="0"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <defs>
+                  <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse">
+                    <path
+                      d="M10 0H0V10"
+                      fill="none"
+                      stroke="#799589"
+                      stroke-opacity=".15"
+                      stroke-width=".28"
+                    />
+                  </pattern>
+                  <pattern id="grass" width="3" height="3" patternUnits="userSpaceOnUse">
+                    <path d="M-.4 3.4l3.8-3.8" stroke="#71947a" stroke-width=".23" opacity=".34" />
+                  </pattern>
+                </defs>
+                <g id="world">
+                  <g id="features"></g>
+                  <g id="coverage-field"></g>
+                  <g id="coverage-patches"></g>
+                  <g id="map-labels"></g>
+                </g>
+                <g id="marks"></g>
+              </svg>
+              <div id="scene-3d" hidden>
+                <canvas id="model-canvas" tabindex="0" aria-label="Интерактивная 3D-модель кампуса"></canvas>
+                <div id="scene-overlay"></div>
+                <div id="surface-labels-3d"></div>
+                <div id="scene-status" role="status" hidden></div>
+              </div>
+              <div class="north-arrow" title="Север" aria-label="Стрелка на север">С<span>➤</span></div>
+              <div class="map-side">
+                <button id="zoom-in" class="map-square" aria-label="Приблизить" title="Приблизить">
+                  <span data-icon="plus"></span></button
+                ><button id="zoom-out" class="map-square" aria-label="Отдалить" title="Отдалить">
+                  <span data-icon="minus"></span>
+                </button>
+              </div>
+              <div id="surface-label" hidden></div>
+              <div id="map-guide" hidden role="status"></div>
+              <div class="map-bottom">
+                <button id="view-hint" class="ref" hidden><span data-icon="info"></span>Управление</button>
+                <button id="eye-view" class="ref" hidden>
+                  <span data-icon="camera"></span><span id="eye-view-label">Вид из точки</span>
+                </button>
+                <div class="scale"><span id="scale-caption"></span><i id="scale-line"></i></div>
+              </div>
+            </div>
+            <div class="surface-key" id="surface-key" hidden>
+              <div class="surface-legend">
+                <button
+                  id="coverage-toggle"
+                  type="button"
+                  aria-pressed="true"
+                  aria-controls="coverage-field coverage-patches model-canvas"
+                  title="Показать или скрыть окраску поверхностей"
+                >
+                  <span class="toggle-symbol"></span>Слепые зоны
+                </button>
+                <span><i class="swatch unseen"></i>Нет подтверждённых ракурсов</span
+                ><span><i class="swatch partial"></i>Мало ракурсов</span
+                ><span><i class="swatch covered"></i>Достаточно</span>
+                <button type="button" id="coverage-help" class="key-help" aria-label="Как оценено покрытие">
+                  <span data-icon="info"></span>
+                </button>
+              </div>
+              <p id="coverage-note"></p>
+            </div>
+            <div class="map-key" id="station-key" aria-label="Легенда точек съёмки">
+              <div class="legend-title">Покрытие ракурсов</div>
+              <span><i class="marker-chip needed"></i>Нужны фото</span>
+              <span><i class="marker-chip partial"></i>Мало ракурсов</span>
+              <span><i class="marker-chip covered"></i>Достаточно</span>
+            </div>
+            <section
+              id="surface-detail"
+              hidden
+              aria-label="Оценка выбранной поверхности"
+              aria-live="polite"
+            ></section>
+          </div>
+          <aside id="side" aria-label="Точки съёмки">
+            <div id="browse-card" class="side-card">
+              <div class="aside-head">
+                <div class="section-icon"><span data-icon="focus"></span></div>
+                <h2 id="station-title">Точки съёмки</h2>
+                <p id="station-intro">С каких позиций сейчас полезнее снимать.</p>
+              </div>
+              <div id="recommendation-section" hidden>
+                <div id="recommendations" aria-label="Лучшие точки съёмки"></div>
+              </div>
+              <div id="point-detail" hidden></div>
+              <details id="all-stations" open>
+                <summary>Опорные точки съёмки <span id="station-count"></span></summary>
+                <div class="list-tools">
+                  <label for="priority-filter">Приоритет</label
+                  ><select id="priority-filter">
+                    <option value="all">Все точки</option>
+                    <option value="needed">Нужны фото</option>
+                    <option value="partial">Мало ракурсов</option>
+                    <option value="covered">Достаточно</option>
+                  </select>
+                </div>
+                <div id="points" class="point-list" aria-live="polite"></div>
+              </details>
+            </div>
+            <section id="upload-card" class="side-card" hidden>
+              <div class="form-heading">
+                <div>
+                  <p class="form-kicker">Новая заявка</p>
+                  <h2>Добавить кадр</h2>
+                </div>
+                <button id="cancel" class="ghost-square" aria-label="Закрыть форму">
+                  <span data-icon="x"></span>
+                </button>
+              </div>
+              <form id="upload">
+                <fieldset class="pose">
+                  <legend>Положение съёмки</legend>
+                  <div class="pose-steps">
+                    <button type="button" id="set-eye" aria-pressed="true">
+                      <span data-icon="pin"></span>Камера</button
+                    ><button type="button" id="set-target" aria-pressed="false">
+                      <span data-icon="aim"></span>Цель
+                    </button>
+                  </div>
+                  <p class="field-hint" id="pose-summary">Укажите на плане или модели, откуда снят кадр.</p>
+                  <details id="coordinate-details">
+                    <summary>Ввести координаты точно</summary>
+                    <div class="xy-grid">
+                      <label
+                        >Камера X, м<input id="eye-x" type="number" step="any" inputmode="decimal" /></label
+                      ><label
+                        >Камера Z, м<input id="eye-z" type="number" step="any" inputmode="decimal" /></label
+                      ><label
+                        >Цель X, м<input id="target-x" type="number" step="any" inputmode="decimal" /></label
+                      ><label
+                        >Цель Z, м<input id="target-z" type="number" step="any" inputmode="decimal"
+                      /></label>
+                    </div>
+                    <div id="gps-entry">
+                      <button id="gps" class="secondary" type="button">Взять мою геопозицию</button
+                      ><small>Доступно на улице. Направление задайте на схеме.</small>
+                    </div>
+                  </details>
+                  <label class="accuracy"
+                    >Точность позиции<select id="accuracy">
+                      <option value="1">Около 1 м</option>
+                      <option value="3" selected>Около 3 м</option>
+                      <option value="10">Около 10 м</option>
+                      <option value="25">Около 25 м</option>
+                    </select></label
+                  >
+                </fieldset>
+                <fieldset>
+                  <legend>Фото или видео</legend>
+                  <label class="filebox" id="filebox"
+                    ><input
+                      type="file"
+                      id="file"
+                      name="file"
+                      accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
+                      required
+                    /><span data-icon="upload"></span><strong id="file-name">Выбрать файл</strong></label
+                  >
+                  <p class="field-hint" id="file-hint"></p>
+                </fieldset>
+                <label class="form-label"
+                  >Комментарий <span>по желанию</span
+                  ><input id="source" placeholder="Например, вид на библиотеку" maxlength="400"
+                /></label>
+                <label class="consent"
+                  ><input type="checkbox" id="consent" required /><span
+                    >Разрешаю использовать материал для реконструкции кампуса.</span
+                  ></label
+                >
+                <div id="upload-message" class="message" aria-live="polite" hidden></div>
+                <button class="primary full" id="submit" type="submit">
+                  <span data-icon="upload"></span>Отправить кадр
+                </button>
+              </form>
+            </section>
+          </aside>
+        </div>
+        <div class="map-foot">
+          <span data-icon="map"></span><span id="attribution">Контуры кампуса и поэтажные схемы РНИМУ.</span>
+        </div>
+      </section>
+      <section id="feed-screen" hidden>
+        <div class="feed-card">
+          <div class="feed-toolbar">
+            <h2>История отправок</h2>
+            <button id="refresh" class="secondary"><span data-icon="refresh"></span>Обновить</button>
+          </div>
+          <div id="feed" aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
+    <dialog id="dialog">
+      <div class="dialog-bar">
+        <h2 id="dialog-title">О проекте</h2>
+        <button id="dialog-close" class="ghost-square" aria-label="Закрыть">
+          <span data-icon="x"></span>
+        </button>
+      </div>
+      <div id="dialog-body"></div>
+    </dialog>
+  </body>
+</html>
