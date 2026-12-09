@@ -13,10 +13,9 @@ class PagesGroupLink(unittest.TestCase):
     def test_codespace_link_preserves_public_upload_and_profile(self):
         html = patch_page(self.demo, self.origin)
         self.assertEqual(html.count(f'href="{self.origin}/atlas"'), 1)
-        for intent in ("upload", "profile"):
-            target = f'href="https://rnimu-photo-atlas-421.afootpause3.chatgpt.site/atlas?view={intent}"'
-            self.assertGreater(self.demo.count(target), 0)
-            self.assertEqual(self.demo.count(target), html.count(target))
+        for control in ('<button data-add', 'id="open-ranking"'):
+            self.assertGreater(self.demo.count(control), 0)
+            self.assertEqual(self.demo.count(control), html.count(control))
         self.assertEqual(patch_page(html, self.origin), html)
         self.assertEqual(patch_page(html), self.demo)
 
