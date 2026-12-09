@@ -1,4 +1,4 @@
-"""Publish or remove the link from the existing demo to this Codespace's invited group."""
+"""Publish or remove the link from GitHub Pages to this Codespace's invited group."""
 
 import argparse
 from html import escape
@@ -14,7 +14,8 @@ from urllib.request import HTTPRedirectHandler, build_opener
 REPOSITORY = "https://github.com/BetaLayer/rnimu-atlas-demo.git"
 START = "<!-- start:rnimu-invited-group -->"
 END = "<!-- end:rnimu-invited-group -->"
-FOOTER = "Демоверсия · Поэтажный план РНИМУ"
+OPTIONAL_SLOT = "<!-- optional:rnimu-invited-group -->"
+LEGACY_FOOTER = "Демоверсия · Поэтажный план РНИМУ"
 CARD = '<p id="flow-sub"></p>'
 
 
@@ -27,7 +28,11 @@ def patch_page(page, origin=None):
     if not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*-3000\.app\.github\.dev", origin):
         raise ValueError("Ожидался адрес порта 3000 в GitHub Codespaces.")
     link = f'<a href="{escape(origin)}/atlas" target="_blank" rel="noopener noreferrer">Войти в закрытую группу</a>'
-    for marker, prefix in ((FOOTER, " · "), (CARD, "")):
+    if OPTIONAL_SLOT in page:
+        if page.count(OPTIONAL_SLOT) != 1:
+            raise ValueError("На карте должна быть одна дополнительная ссылка группы.")
+        return page.replace(OPTIONAL_SLOT, OPTIONAL_SLOT + START + link + END)
+    for marker, prefix in ((LEGACY_FOOTER, " · "), (CARD, "")):
         if page.count(marker) != 1:
             raise ValueError("Не удалось определить место ссылки в демоверсии.")
         page = page.replace(marker, marker + START + prefix + link + END)
@@ -59,7 +64,7 @@ def git(*args, cwd=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--remove", action="store_true", help="Убрать ссылку и оставить демоверсию")
+    parser.add_argument("--remove", action="store_true", help="Убрать дополнительную ссылку на закрытую группу")
     args = parser.parse_args()
     origin = None
     if not args.remove:
