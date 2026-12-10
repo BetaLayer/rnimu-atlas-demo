@@ -9,27 +9,41 @@ import signal
 import sys
 from urllib.parse import urlsplit
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "service"))
+
 from app import create_app as create_atlas
 from telegram_auth import TelegramLogin
 
-ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("uvicorn.error")
 
 
 async def build_once():
     command = [
-        sys.executable, "-m", "reconstruction.hourly",
+        sys.executable, "-X", "utf8", str(Path(__file__).resolve()),
         "--data", os.environ["RNIMU_DATA"], "--scene", str(ROOT / "model/rnimu.forma"),
-        "--forma", str(ROOT / "forma/forma"),
+        "--forma", os.environ.get("RNIMU_FORMA", str(ROOT / "forma/forma")),
     ]
-    process = await asyncio.create_subprocess_exec(*command, cwd=ROOT / "service", start_new_session=True)
+    process = await asyncio.create_subprocess_exec(*command, cwd=ROOT / "service", start_new_session=os.name != "nt")
     try:
         # Keep a slow export from overlapping the next hourly run.
         async with asyncio.timeout(55 * 60):
             if await process.wait():
                 LOG.error("Hourly reconstruction failed; the next hourly run will retry")
     finally:
-        if process.returncode is None:
+        if process.returncode is None and os.name == "nt":
+            # Include the Forma/Node child so a stopped PC server leaves no exporter.
+            taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
+            killer = await asyncio.create_subprocess_exec(
+                str(taskkill), "/PID", str(process.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await killer.wait()
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+            await process.wait()
+        elif process.returncode is None:
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGTERM)
             try:
@@ -92,3 +106,9 @@ def create_app():
         await app(scope, receive, send)
 
     return from_proxy
+
+
+if __name__ == "__main__":
+    from reconstruction.hourly import main
+
+    main()

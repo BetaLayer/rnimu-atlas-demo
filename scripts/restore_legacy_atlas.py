@@ -1,4 +1,4 @@
-"""Restore a private atlas input snapshot to a fresh Linux service data directory.
+"""Restore a private atlas input snapshot to a fresh Linux or Windows data directory.
 
 Run before starting the service. Supply the SHA-256 obtained from the archive owner.
 The output contains private photos, pseudonyms and ownership mappings. Keep it outside
@@ -197,8 +197,12 @@ def already_restored(target, digest):
 
 
 def install_new(staging, target):
-    # Both paths share a filesystem. An ordinary rename could replace a pre-existing
-    # empty directory created by another process between the preflight and publish.
+    # Both paths are on the same filesystem. Windows rename refuses a destination
+    # another process created since the preflight, including an empty directory.
+    if os.name == "nt":
+        os.rename(staging, target)
+        return
+    # POSIX rename may replace an empty directory, so request no-replace explicitly.
     libc = ctypes.CDLL(None, use_errno=True)
     require(hasattr(libc, "renameat2"), "Atomic no-replace installation requires Linux renameat2")
     if libc.renameat2(-100, os.fsencode(staging), -100, os.fsencode(target), 1) != 0:

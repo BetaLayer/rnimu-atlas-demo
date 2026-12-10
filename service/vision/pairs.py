@@ -126,8 +126,11 @@ def render_mosaic(frames, transforms, destination):
         acc += values
         weights += weight
     rgb = np.uint8(np.clip(acc / np.maximum(weights[:, :, None], 1e-7), 0, 255))
-    if not cv2.imwrite(str(destination), rgb, [cv2.IMWRITE_JPEG_QUALITY, 90]):
+    # Let Python open Unicode paths, including Windows user profile directories.
+    ok, encoded = cv2.imencode(".jpg", rgb, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ok:
         raise OSError("Could not write mosaic")
+    Path(destination).write_bytes(encoded.tobytes())
     return [int(width), int(height)]
 
 

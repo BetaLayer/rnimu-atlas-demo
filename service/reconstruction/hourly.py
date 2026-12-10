@@ -292,9 +292,15 @@ def make_layer(groups):
 
 
 def export_full(scene, executable, dest, expected_points=()):
+    tool = Path(executable)
+    # The Windows kit includes the official Forma JS/WASM CLI and a matching Node.
+    # Pass both paths directly to the OS so spaces and non-ASCII names remain intact.
+    command = [str(tool)]
+    if tool.name == "forma.mjs":
+        command = [str(tool.parents[2] / "node.exe"), str(tool)]
     result = subprocess.run(
         [
-            str(executable),
+            *command,
             "eval",
             "--json",
             "--scene",
