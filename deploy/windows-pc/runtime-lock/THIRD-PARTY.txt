@@ -1,0 +1,9 @@
+Portable Windows runtime for the RNIMU participant service. Executables target Windows x64.
+Component archive URLs, their SHA-256 values and source links are recorded in DISTRIBUTIONS.json.
+CPython 3.12.16 is distributed by Astral python-build-standalone (release 20261210) under the Python Software Foundation License. See python/LICENSE.txt and component licenses.
+Windows application wheels were downloaded from PyPI, installed without modification and verified against their individual archive SHA-256 and wheel RECORD files. See python/Lib/site-packages/<package>.dist-info/licenses (or LICENSE) and the corresponding packages' notices.
+The Node.js 26.15.0 executable and upstream notices can be found in forma/node.exe and forma/LICENSE-Node.txt.
+Forma 0.4.5 (GPLv3) includes its upstream WebAssembly, JS CLI, LICENSE and full corresponding source in forma/forma-0.4.5-source.tar.gz.
+FFmpeg is a dynamically linked LGPL build, distributed by FFmpeg-Builds. Its license is in ffmpeg/LICENSE.txt. You may replace the LGPL libraries in ffmpeg/bin with interface-compatible versions. The corresponding FFmpeg sources and build recipes can be downloaded from the following two URLs:
+https://github.com/FFmpeg/FFmpeg/archive/22b33bc19642b4bb46470fb06dd78706c07d8eb9.tar.gz
+https://github.com/FFmpeg-Builds/FFmpeg-Builds/archive/572b5a81cf03f3b5cee8763e21d8bac1201edf0b.tar.gz

@@ -1,4 +1,4 @@
-name: Windows PC release check
+name: Build and verify the Windows PC release
 
 on:
   workflow_dispatch:
@@ -11,15 +11,52 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-pc-v1-release
+  cancel-in-progress: false
+
 jobs:
-  installed-kit:
+  build:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Build only public program files and verify the archive
+        env:
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          python scripts/build_windows_pc.py --output "$RUNNER_TEMP/Atlas-Windows-x64.zip"
+          cd "$RUNNER_TEMP"
+          printf '%s  Atlas-Windows-x64.zip\n' "$EXPECTED_SHA256" | sha256sum --check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-windows-program
+          path: |
+            ${{ runner.temp }}/Atlas-Windows-x64.zip
+            ${{ runner.temp }}/Atlas-Windows-x64.zip.sha256
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  installed-kit:
+    needs: build
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: public-windows-program
+          path: ${{ runner.temp }}/public-program
       - name: Check the public archive and test with an offline tunnel fixture
         shell: powershell
         env:
@@ -27,10 +64,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:EXPECTED_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid release checksum.' }
-          $asset = 'https://github.com/BetaLayer/rnimu-atlas-demo/releases/download/windows-pc-v1/Atlas-Windows-x64.zip'
-          $zip = Join-Path $env:RUNNER_TEMP 'atlas-public.zip'
-          curl.exe --fail --location --retry 3 --max-time 300 --output $zip $asset
-          if ($LASTEXITCODE -ne 0) { throw 'Download failed.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'public-program\Atlas-Windows-x64.zip'
           if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:EXPECTED_SHA256) { throw 'Checksum mismatch.' }
           $unpacked = Join-Path $env:RUNNER_TEMP 'Атлас Windows test'
           Add-Type -Assembly System.IO.Compression.FileSystem
@@ -65,3 +99,42 @@ jobs:
           $python = Join-Path $kit 'runtime\python\python.exe'
           & $python -X utf8 scripts/windows_pc_smoke.py $kit
           if ($LASTEXITCODE -ne 0) { throw 'Atlas Windows acceptance failed.' }
+
+  publish:
+    needs: installed-kit
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: public-windows-program
+          path: ${{ runner.temp }}/public-program
+      - name: Publish the verified ZIP and checksum without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/public-program"
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  Atlas-Windows-x64.zip\n' "$EXPECTED_SHA256" > Atlas-Windows-x64.zip.sha256
+          sha256sum --check Atlas-Windows-x64.zip.sha256
+          tag=windows-pc-v1
+          if ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2> tag-error.txt); then
+            [[ "$(jq -r '.object.type' <<< "$ref")" == commit ]]
+            [[ "$(jq -r '.object.sha' <<< "$ref")" == "$GITHUB_SHA" ]]
+          else
+            grep -q 'HTTP 404' tag-error.txt
+          fi
+          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,isDraft 2> release-error.txt); then
+            jq -e --arg digest "sha256:$EXPECTED_SHA256" '.isDraft == false and any(.assets[]; .name == "Atlas-Windows-x64.zip" and .digest == $digest)' <<< "$release" > /dev/null
+            echo 'Identical public release already exists.'
+          else
+            grep -qiE 'release not found|HTTP 404' release-error.txt
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title 'Временный сервер атласа для Windows x64' \
+              --notes 'Переносимая программа для Windows 10/11 x64. Фотографии участников хранятся на компьютере владельца.' \
+              Atlas-Windows-x64.zip Atlas-Windows-x64.zip.sha256
+          fi
