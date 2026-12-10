@@ -66,7 +66,7 @@ jobs:
           if ($env:EXPECTED_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid release checksum.' }
           $zip = Join-Path $env:RUNNER_TEMP 'public-program\Atlas-Windows-x64.zip'
           if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:EXPECTED_SHA256) { throw 'Checksum mismatch.' }
-          $unpacked = Join-Path $env:RUNNER_TEMP 'Атлас Windows test'
+          $unpacked = Join-Path $env:RUNNER_TEMP 'Atlas Windows test'
           Add-Type -Assembly System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $unpacked)
           $starts = @(Get-ChildItem -LiteralPath $unpacked -Filter Start-Atlas.cmd -Recurse -File)
@@ -76,25 +76,9 @@ jobs:
           & $tunnel --version
           if ($LASTEXITCODE -ne 0) { throw 'The bundled cloudflared executable failed.' }
           $stub = Join-Path $env:RUNNER_TEMP 'test-tunnel.exe'
-          Add-Type -OutputAssembly $stub -OutputType ConsoleApplication -TypeDefinition @'
-          using System;
-          using System.Threading;
-          public class TestTunnel {
-              public static int Main(string[] args) {
-                  if (args.Length == 1 && args[0] == "--version") {
-                      Console.WriteLine("atlas-offline-ci-fixture-v1");
-                      return 0;
-                  }
-                  var url = Array.IndexOf(args, "--url");
-                  Uri endpoint;
-                  if (url < 0 || url + 1 >= args.Length || !Uri.TryCreate(args[url + 1], UriKind.Absolute, out endpoint) ||
-                      endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1") return 2;
-                  Console.Error.WriteLine("| https://atlas-ci-fixture.trycloudflare.com |");
-                  Thread.Sleep(Timeout.Infinite);
-                  return 0;
-              }
-          }
-          '@
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $compiler /nologo /target:exe "/out:$stub" scripts/windows_pc_tunnel_fixture.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation of the offline tunnel fixture failed.' }
           Copy-Item -LiteralPath $stub -Destination $tunnel -Force
           $python = Join-Path $kit 'runtime\python\python.exe'
           & $python -X utf8 scripts/windows_pc_smoke.py $kit
