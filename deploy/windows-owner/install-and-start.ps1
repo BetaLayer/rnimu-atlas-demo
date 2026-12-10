@@ -43,11 +43,8 @@ try {
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $manifest.runtimeSHA256) {
             throw 'The program checksum does not match. Installation stopped.'
         }
-        $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
-        if ($tar) {
-            & $tar.Source -xf $zip -C $unpacked
-            if ($LASTEXITCODE -ne 0) { throw 'The program ZIP could not be extracted.' }
-        } else { Expand-Archive -LiteralPath $zip -DestinationPath $unpacked }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $unpacked)
         if (-not (Test-Path -LiteralPath (Join-Path $unpacked 'Start-Atlas.cmd') -PathType Leaf)) {
             throw 'The program ZIP is incomplete.'
         }
