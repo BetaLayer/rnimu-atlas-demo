@@ -46,7 +46,7 @@ class TelegramTest(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         environ = patch.dict(
-            os.environ, {"RNIMU_TELEGRAM_CLIENT_ID": CLIENT_ID, "RNIMU_PUBLIC_ORIGIN": ORIGIN}
+            os.environ, {"RNIMU_TELEGRAM_CLIENT_ID": CLIENT_ID, "RNIMU_PUBLIC_ORIGIN": ORIGIN, "RNIMU_PUBLIC_ENROLLMENT": "0"}
         )
         environ.start()
         self.addCleanup(environ.stop)
@@ -82,7 +82,7 @@ class TelegramTest(unittest.TestCase):
         options = json.loads(re.search(r"Telegram.Login.auth\((\{[^}]+\}),", confirm.text)[1])
         self.assertEqual(
             {k: v for k, v in options.items() if k != "nonce"},
-            {"scope": [], "lang": "ru", "client_id": int(CLIENT_ID)},
+            {"scope": ["profile"] if self.auth.public_enrollment else [], "lang": "ru", "client_id": int(CLIENT_ID)},
         )
         self.assertEqual(confirm.headers["cross-origin-opener-policy"], "same-origin-allow-popups")
         self.assertEqual(confirm.headers["referrer-policy"], "origin")
@@ -105,6 +105,68 @@ class TelegramTest(unittest.TestCase):
     def complete(self, client, action, subject="fixture-subject-A"):
         state, nonce = self.start(client, action)
         return client.post(CALLBACK, json={"state": state, "id_token": self.token(nonce, subject)})
+
+    def enable_public(self):
+        with patch.dict(os.environ, {"RNIMU_PUBLIC_ENROLLMENT": "1"}):
+            self.auth.public_enrollment = TelegramLogin(self.store).public_enrollment
+        self.assertTrue(self.auth.public_enrollment)
+
+    def complete_oidc(self, browser, subject, user_id=None, action="login"):
+        state, nonce = self.start(browser, action)
+        signed = {"id": user_id} if user_id is not None else {}
+        return browser.post(CALLBACK, json={"state": state, "id_token": self.token(nonce, subject, signed)})
+
+    def open_mini(self, browser, user_id, proof):
+        # The independent signature tests verify Telegram's canonical Ed25519 data format.
+        with patch("telegram_auth.verify_mini", return_value=(user_id, proof, int(time.time())+330)):
+            return browser.post("/api/auth/telegram/miniapp", json={"initData": "signed"})
+
+    def test_public_oidc_registers_once_and_preserves_a_previous_link(self):
+        legacy = self.client(True)
+        self.assertEqual(self.complete(legacy, "link", "earlier-subject").status_code, 200)
+        self.enable_public()
+        again = self.client()
+        self.assertEqual(self.complete_oidc(again, "earlier-subject", 123).status_code, 200)
+        self.assertEqual(resolve(self.store, legacy.cookies.get(SESSION_COOKIE))["id"],
+                         resolve(self.store, again.cookies.get(SESSION_COOKIE))["id"])
+        first = self.client()
+        first.cookies.set("__Host-rnimu-pages-flow", "x"*43, domain="atlas.example.org")
+        self.assertEqual(self.complete_oidc(first, "new-subject", "333").json()["url"], "/pages/finish")
+        self.assertEqual(resolve(self.store, first.cookies.get(SESSION_COOKIE))["role"], "member")
+        with self.store.db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM members").fetchone()[0], 2)
+
+    def test_mini_first_and_oidc_share_signed_numeric_id_in_both_directions(self):
+        self.enable_public()
+        mini, website, mini_again = self.client(), self.client(), self.client()
+        self.assertEqual(self.open_mini(mini, 333, "proofA").status_code, 200)
+        self.assertEqual(self.open_mini(mini_again, 333, "proofA").status_code, 401)
+        self.assertTrue(mini.get(STATUS).json()["linked"])
+        self.assertEqual(self.complete_oidc(website, "arbitrary-oidc-sub-not-the-number", "333").status_code, 200)
+        self.assertEqual(self.open_mini(mini_again, 333, "proofB").status_code, 200)
+        identities = [resolve(self.store, b.cookies.get(SESSION_COOKIE)) for b in (mini,website,mini_again)]
+        self.assertEqual(len({m["id"] for m in identities}), 1)
+        self.assertEqual({m["role"] for m in identities}, {"member"})
+        with self.store.db() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM members").fetchone()[0], 1)
+        revoke(self.store, "member", identities[0]["id"])
+        fresh = self.client()
+        self.assertEqual(self.open_mini(fresh, 333, "proofC").status_code, 403)
+        self.assertEqual(self.complete_oidc(fresh, "arbitrary-oidc-sub-not-the-number", "333").status_code, 403)
+
+    def test_distinct_telegram_subject_and_unrelated_numeric_id_do_not_merge(self):
+        self.enable_public()
+        first, second = self.client(), self.client()
+        self.assertEqual(self.complete_oidc(first, "333").status_code, 200)
+        self.assertEqual(self.open_mini(second, 333, "proofA").status_code, 200)
+        self.assertNotEqual(resolve(self.store, first.cookies.get(SESSION_COOKIE))["id"],
+                            resolve(self.store, second.cookies.get(SESSION_COOKIE))["id"])
+        self.assertEqual(self.complete_oidc(self.client(), "333", 333).status_code, 409)
+
+    def test_private_mode_refuses_mini_enrollment(self):
+        self.assertEqual(self.open_mini(self.client(), 111, "proofX").status_code, 403)
+        with self.store.db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM members").fetchone()[0], 0)
 
     def test_gzipped_jwks_caching_and_invalid_rotation(self):
         reader = TelegramSigningKeys()

@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS profile_device_codes (
 CREATE TABLE IF NOT EXISTS telegram_identities (
  member_id TEXT PRIMARY KEY REFERENCES members(id), subject_hash TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS telegram_mini_identities (
+ member_id TEXT PRIMARY KEY REFERENCES members(id), user_hash TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS telegram_mini_proofs (
+ proof_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS telegram_mini_proof_expiry ON telegram_mini_proofs(expires);
 CREATE TABLE IF NOT EXISTS telegram_challenges (
  state_hash TEXT PRIMARY KEY, browser_hash TEXT NOT NULL, session_id TEXT REFERENCES sessions(id),
  expires INTEGER NOT NULL

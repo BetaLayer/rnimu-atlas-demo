@@ -1,0 +1,30 @@
+services:
+  api:
+    build: .
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    environment:
+      RNIMU_PUBLIC_ORIGIN: "https://${ATLAS_HOST:?Set ATLAS_HOST to your public DNS hostname}"
+    volumes:
+      - atlas_data:/data
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      ATLAS_HOST: "${ATLAS_HOST:?Set ATLAS_HOST to your public DNS hostname}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls_data:/data
+      - tls_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  atlas_data:
+    name: "${ATLAS_DATA_VOLUME:-rnimu-atlas-public-data}"
+  tls_data:
+  tls_config:

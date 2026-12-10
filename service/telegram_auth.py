@@ -1,4 +1,4 @@
-"""Optional Telegram OIDC login for existing invited members."""
+"""Telegram OIDC and signed Mini App sign-in for the standalone atlas."""
 
 import hmac
 import ipaddress
@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from access import new_session
+from telegram_mini import verify as verify_mini
 
 ISSUER = "https://oauth.telegram.org"
 JWKS_URL = ISSUER + "/.well-known/jwks.json"
@@ -24,6 +26,7 @@ FLOW_COOKIE = "__Host-rnimu_tg_flow"
 FLOW_SECONDS = 300
 PUBLIC_PATHS = {
     "/api/auth/telegram/status",
+    "/api/auth/telegram/miniapp",
     "/api/auth/telegram/start",
     "/auth/telegram/continue",
     "/auth/telegram/callback",
@@ -74,6 +77,9 @@ class TelegramLogin:
             else ""
         )
         self.origin = self.public_origin(os.environ.get("RNIMU_PUBLIC_ORIGIN", ""))
+        self.public_enrollment = bool(
+            os.environ.get("RNIMU_PUBLIC_ENROLLMENT") == "1" and self.client_id and self.origin
+        )
         self.keys = TelegramSigningKeys()
 
     @staticmethod
@@ -119,7 +125,8 @@ class TelegramLogin:
             with self.store.db() as conn:
                 linked = (
                     conn.execute(
-                        "SELECT 1 FROM telegram_identities WHERE member_id=?", (member["id"],)
+                        """SELECT 1 FROM telegram_identities WHERE member_id=?
+                           UNION SELECT 1 FROM telegram_mini_identities WHERE member_id=?""", (member["id"], member["id"])
                     ).fetchone()
                     is not None
                 )
@@ -214,42 +221,96 @@ class TelegramLogin:
             ) from None
         except (jwt.PyJWTError, TypeError, ValueError, OverflowError):
             raise HTTPException(403, TOKEN_ERROR) from None
-        return self.store.mac("tg/subject/" + ISSUER + "/" + self.client_id + "/" + claims["sub"])
+        subject = self.store.mac("tg/subject/" + ISSUER + "/" + self.client_id + "/" + claims["sub"])
+        user_id = claims.get("id")
+        if isinstance(user_id, str) and re.fullmatch(r"[1-9][0-9]{0,15}", user_id):
+            user_id = int(user_id)
+        mini = self.mini_key(user_id) if type(user_id) is int and 0 < user_id < 2**53 else None
+        return subject, mini
+
+    def mini_key(self, user_id):
+        return self.store.mac("tg/mini/" + self.client_id + "/" + str(user_id))
+
+    def identity_member(self, conn, subject, mini, member, now):
+        """Resolve only signed identities, refusing conflicting bindings and revoked members."""
+        identities = [
+            ("telegram_identities", "subject_hash", subject),
+            ("telegram_mini_identities", "user_hash", mini),
+        ]
+        member_id = member["id"] if member else None
+        for table, field, key in identities:
+            if key is None:
+                continue
+            row = conn.execute(f"SELECT member_id FROM {table} WHERE {field}=?", (key,)).fetchone()
+            if row:
+                if member_id and member_id != row["member_id"]:
+                    raise HTTPException(409, "Для этого входа уже есть другая привязка.")
+                member_id = row["member_id"]
+        if member_id:
+            active = conn.execute(
+                "SELECT 1 FROM members WHERE id=? AND revoked IS NULL", (member_id,)
+            ).fetchone()
+            if not active:
+                raise HTTPException(403, "Доступ к атласу отозван.")
+            for table, field, key in identities:
+                if key is None:
+                    continue
+                row = conn.execute(f"SELECT {field} FROM {table} WHERE member_id=?", (member_id,)).fetchone()
+                if row and row[field] != key:
+                    raise HTTPException(409, "Для этого входа уже есть другая привязка.")
+        elif self.public_enrollment:
+            member_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO members(id,label,role,created) VALUES(?,'','member',?)", (member_id, now)
+            )
+        else:
+            raise HTTPException(403, "Сначала войдите по приглашению и привяжите Telegram в профиле.")
+        for table, field, key in identities:
+            if key is not None:
+                conn.execute(f"INSERT OR IGNORE INTO {table}(member_id,{field}) VALUES(?,?)", (member_id, key))
+        return member_id
+
+    def login_mini(self, init_data, member=None):
+        """Return a revocable server session after consuming Telegram's signed launch proof."""
+        if not self.public_enrollment:
+            raise HTTPException(403, "Открытый вход через Архо выключен.")
+        if member is not None:
+            raise HTTPException(409, "В этом браузере уже открыт профиль.")
+        user_id, proof, expires = verify_mini(init_data, self.client_id)
+        now = int(time.time())
+        with self.store.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM telegram_mini_proofs WHERE expires<=?", (now,))
+            inserted = conn.execute(
+                "INSERT OR IGNORE INTO telegram_mini_proofs(proof_hash,expires) VALUES(?,?)",
+                (self.store.mac("tg/proof/" + proof), expires),
+            ).rowcount
+            if not inserted:
+                raise HTTPException(401, "Это подтверждение использовано. Откройте атлас через Архо ещё раз.")
+            member_id = self.identity_member(conn, None, self.mini_key(user_id), None, now)
+            return new_session(conn, self.store, member_id, now)
 
     def finish(self, state, browser, member, token):
         with self.store.db() as conn:
             self.challenge(conn, state, browser, member)
-        subject = self.verify(token, state)
+        subject, mini = self.verify(token, state)
+        if not self.public_enrollment:
+            mini = None
         error = None
         session = None
         with self.store.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             challenge = self.challenge(conn, state, browser, member)
             conn.execute("DELETE FROM telegram_challenges WHERE state_hash=?", (challenge["state_hash"],))
-            if member:
-                conflict = conn.execute(
-                    """SELECT 1 FROM telegram_identities WHERE
-                    (member_id=? AND subject_hash<>?) OR (member_id<>? AND subject_hash=?)""",
-                    (member["id"], subject, member["id"], subject),
-                ).fetchone()
-                if conflict:
-                    error = HTTPException(409, "Для этого входа уже есть другая привязка.")
-                else:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO telegram_identities VALUES(?,?)", (member["id"], subject)
-                    )
+            now = int(time.time())
+            try:
+                member_id = self.identity_member(conn, subject, mini, member, now)
+            except HTTPException as exc:
+                # The verified challenge is single-use even if the account is unavailable.
+                error = exc
             else:
-                row = conn.execute(
-                    """SELECT m.id FROM telegram_identities t JOIN members m ON m.id=t.member_id
-                                      WHERE t.subject_hash=? AND m.revoked IS NULL""",
-                    (subject,),
-                ).fetchone()
-                if row:
-                    session = new_session(conn, self.store, row["id"], int(time.time()))
-                else:
-                    error = HTTPException(
-                        403, "Сначала войдите по приглашению и привяжите Telegram в профиле."
-                    )
+                if member is None:
+                    session = new_session(conn, self.store, member_id, now)
         if error:
             raise error
         return session
@@ -294,6 +355,16 @@ def register(app, store, limits, set_session):
         if not limits.allow("telegram/" + name + "/" + store.mac(peer), 120):
             raise HTTPException(429, "Слишком много попыток. Попробуйте позже.")
 
+    @app.post("/api/auth/telegram/miniapp")
+    async def miniapp(request: Request):
+        require_config(request)
+        check_rate(request, "mini")
+        data = await read_json(request, ("initData",), 22000)
+        token = await run_in_threadpool(auth.login_mini, data["initData"], request.state.member)
+        response = JSONResponse({"url": "/atlas"})
+        set_session(response, request, token)
+        return response
+
     @app.get("/api/auth/telegram/status")
     def telegram_status(request: Request):
         return auth.status(request)
@@ -327,11 +398,12 @@ def register(app, store, limits, set_session):
                 status_code=400,
             )
         script_nonce = secrets.token_urlsafe(24)
-        options = {"client_id": int(auth.client_id), "nonce": auth.nonce(state), "scope": [], "lang": "ru"}
+        options = {"client_id": int(auth.client_id), "nonce": auth.nonce(state), "scope": ["profile"] if auth.public_enrollment else [], "lang": "ru"}
         html = (
             template.replace("SCRIPT_NONCE", script_nonce)
             .replace("STATE_VALUE", state)
             .replace("SDK_OPTIONS", json.dumps(options, separators=(",", ":")))
+            .replace("RETURN_TO_MAP", "https://betalayer.github.io/rnimu-atlas-demo/" if request.cookies.get("__Host-rnimu-pages-flow") else "/join?next=atlas")
             .replace("ACTION_LABEL", "Привязать Telegram" if request.state.member else "Войти через Архо")
         )
         return HTMLResponse(
@@ -354,7 +426,8 @@ def register(app, store, limits, set_session):
             request.state.member,
             data["id_token"],
         )
-        response = JSONResponse({"url": "/atlas"})
+        destination = "/pages/finish" if request.cookies.get("__Host-rnimu-pages-flow") else "/atlas"
+        response = JSONResponse({"url": destination})
         if token:
             set_session(response, request, token)
         response.delete_cookie(FLOW_COOKIE, httponly=True, secure=True, samesite="lax")
@@ -366,6 +439,7 @@ def register(app, store, limits, set_session):
             conn.execute("BEGIN IMMEDIATE")
             member = request.state.member["id"]
             conn.execute("DELETE FROM telegram_identities WHERE member_id=?", (member,))
+            conn.execute("DELETE FROM telegram_mini_identities WHERE member_id=?", (member,))
             conn.execute(
                 "DELETE FROM telegram_challenges WHERE session_id IN (SELECT id FROM sessions WHERE member_id=?)",
                 (member,),

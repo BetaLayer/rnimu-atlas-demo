@@ -1,7 +1,7 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Архо · Атлас РНИМУ</title>
 <style>*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#e8e9df;color:#1b352c;font:16px/1.5 system-ui,sans-serif;padding:20px}main{width:min(100%,420px);background:#fbfaf4;border:1px solid #bac2b4;border-radius:12px;padding:32px}h1{font-size:28px;margin:0 0 16px}p{color:#49584e}button{width:100%;padding:12px;border:0;border-radius:6px;background:#235c45;color:white;font:600 16px system-ui;cursor:pointer}a{display:inline-block;margin-top:16px;color:#235c45}</style>
 <script src="https://oauth.telegram.org/js/telegram-login.js?6" defer></script></head>
-<body><main><h1>ACTION_LABEL</h1><p>Подтвердите свой аккаунт в окне Telegram.</p><button type="button" id="confirm">Продолжить в Telegram</button><p id="feedback" role="status" aria-live="polite"></p><a href="/join?next=atlas">Вернуться в атлас</a></main>
+<body><main><h1>ACTION_LABEL</h1><p>Подтвердите свой аккаунт в окне Telegram.</p><button type="button" id="confirm">Продолжить в Telegram</button><p id="feedback" role="status" aria-live="polite"></p><a href="RETURN_TO_MAP">Вернуться в атлас</a></main>
 <script nonce="SCRIPT_NONCE">
 const feedback = document.getElementById('feedback');
 const button = document.getElementById('confirm');
@@ -23,7 +23,7 @@ button.addEventListener('click', () => {
         body:JSON.stringify({state:'STATE_VALUE', id_token:result.id_token})
       });
       const data = await response.json();
-      if (response.ok && data.url === '/atlas') {
+      if (response.ok && ['/atlas', '/pages/finish'].includes(data.url)) {
         location.replace(data.url);
       } else {
         feedback.textContent = data.detail || 'Вход не завершён. Вернитесь в атлас и начните снова.';

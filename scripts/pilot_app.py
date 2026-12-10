@@ -1,4 +1,4 @@
-"""One private atlas process with an hourly build for as long as its Codespace is running."""
+"""Run one atlas process and its hourly reconstruction task."""
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
@@ -10,6 +10,7 @@ import sys
 from urllib.parse import urlsplit
 
 from app import create_app as create_atlas
+from telegram_auth import TelegramLogin
 
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("uvicorn.error")
@@ -51,6 +52,16 @@ async def hourly():
 
 
 def create_app():
+    canonical = None
+    if os.environ.get("CODESPACES") == "true" or os.environ.get("RNIMU_PUBLIC_ENROLLMENT") == "1":
+        value = TelegramLogin.public_origin(os.environ.get("RNIMU_PUBLIC_ORIGIN", ""))
+        if not value:
+            raise RuntimeError("RNIMU_PUBLIC_ORIGIN должен содержать публичный HTTPS-адрес API")
+        canonical = urlsplit(value)
+        forbidden = ("chatgpt.site", "chatgpt.com", "openai.com")
+        if any(canonical.hostname == name or canonical.hostname.endswith("." + name) for name in forbidden):
+            raise RuntimeError("Укажите независимый домен API")
+
     app = create_atlas()
     existing_lifespan = app.router.lifespan_context
 
@@ -66,19 +77,18 @@ def create_app():
                     await task
 
     app.router.lifespan_context = lifespan
-    if os.environ.get("CODESPACES") != "true":
+    if canonical is None:
         return app
 
-    # Codespaces terminates TLS and can replace Host on the loopback connection.
-    # Only the canonical origin determined by the launcher supplies scheme/authority.
-    origin = urlsplit(os.environ["RNIMU_PUBLIC_ORIGIN"])
-    authority = origin.netloc.encode("ascii")
+    # TLS terminates at the configured public proxy. Never derive return URLs
+    # or HTTPS cookie settings from a client-supplied forwarding header.
+    authority = canonical.netloc.encode("ascii")
 
-    async def from_codespace(scope, receive, send):
+    async def from_proxy(scope, receive, send):
         if scope["type"] == "http":
             headers = [(key, value) for key, value in scope["headers"] if key.lower() != b"host"]
-            scope = {**scope, "scheme": "https", "server": (origin.hostname, 443),
+            scope = {**scope, "scheme": "https", "server": (canonical.hostname, canonical.port or 443),
                      "headers": [*headers, (b"host", authority)]}
         await app(scope, receive, send)
 
-    return from_codespace
+    return from_proxy

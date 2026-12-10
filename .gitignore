@@ -5,3 +5,5 @@ __pycache__/
 .env
 .env.*
 *.sqlite*
+/.public-atlas-data/
+/.atlas-backups/

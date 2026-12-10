@@ -1,0 +1,25 @@
+{
+  "name": "Публичный атлас · Telegram",
+  "build": {
+    "dockerfile": "../Dockerfile"
+  },
+  "remoteUser": "vscode",
+  "forwardPorts": [
+    3000
+  ],
+  "portsAttributes": {
+    "3000": {
+      "label": "API атласа · Telegram",
+      "onAutoForward": "notify",
+      "protocol": "http"
+    }
+  },
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  },
+  "postCreateCommand": "bash scripts/start-pilot.sh --install",
+  "postStartCommand": "bash scripts/start-pilot.sh",
+  "containerEnv": {
+    "RNIMU_PUBLIC_ENROLLMENT": "1"
+  }
+}

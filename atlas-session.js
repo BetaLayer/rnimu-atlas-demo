@@ -2,13 +2,58 @@
 (() => {
   'use strict';
   const root = new URL('.', document.currentScript.src);
-  const api = 'https://rnimu-photo-atlas-421.afootpause3.chatgpt.site';
-  const prefix = 'rnimu-atlas:pages:v1:';
+  let api = null;
+  let prefix = null;
+  let configError = 'Сервер атласа ещё не подключён. Можно сохранить ZIP-черновик на устройстве.';
   const pending = 'login', session = 'member', intent = 'after-login';
   const validView = view => ['upload', 'profile'].includes(view) ? view : '';
   const status = message => { document.getElementById('auth-status').textContent = message; };
 
+  // Only the project owner's same-origin published file specifies the destination.
+  async function loadConfig() {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    try {
+      const response = await fetch(new URL('backend-config.json', root), {mode: 'same-origin',
+        credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal});
+      if (!response.ok) return;
+      const {apiOrigin} = await response.json();
+      if (typeof apiOrigin !== 'string') return;
+      const url = new URL(apiOrigin);
+      const blocked = ['chatgpt.site','chatgpt.com','chatgpt-team.site','openai.com','oaiusercontent.com'];
+      if (url.protocol !== 'https:' || url.origin !== apiOrigin || url.username || url.password ||
+          url.hostname.endsWith('.') || blocked.some(host => url.hostname === host || url.hostname.endsWith('.' + host))) return;
+      api = url.origin;
+      prefix = 'rnimu-atlas:independent:v1:' + api + ':';
+      // A server change starts a fresh session. The previous grant is never sent to its successor.
+      try {
+        for (const key of Object.keys(sessionStorage)) {
+          if (key.startsWith('rnimu-atlas:pages:v1:') ||
+              (key.startsWith('rnimu-atlas:independent:v1:') && !key.startsWith(prefix))) {
+            sessionStorage.removeItem(key);
+          }
+        }
+      } catch { /* a private browsing context can disable storage */ }
+    } catch {
+      configError = 'Не удалось прочитать настройки сервера. Обновите карту или сохраните ZIP-черновик.';
+    } finally { clearTimeout(timeout); }
+  }
+  const ready = loadConfig();
+  async function configured() {
+    await ready;
+    if (!api) throw Error(configError);
+  }
+
+  // Telegram launches a Mini App with signed data in its fragment. Keep it in memory only.
+  const launch = new URLSearchParams(location.hash.slice(1));
+  let launchData = launch.get('tgWebAppData');
+  if (launchData) {
+    launch.delete('tgWebAppData');
+    history.replaceState(null, '', location.pathname + location.search + (launch.size ? '#' + launch.toString() : ''));
+  }
+
   function read(key) {
+    if (!prefix) return null;
     try { return JSON.parse(sessionStorage.getItem(prefix + key)); }
     catch { return null; }
   }
@@ -17,6 +62,7 @@
     catch { throw Error('Браузер не сохранил данные входа. Откройте атлас в обычной вкладке и повторите вход.'); }
   }
   function remove(key) {
+    if (!prefix) return;
     try { sessionStorage.removeItem(prefix + key); } catch { /* storage unavailable */ }
   }
   function member() {
@@ -30,6 +76,7 @@
   }
   function random() { return b64url(crypto.getRandomValues(new Uint8Array(32))); }
   async function request(path, options = {}, token = null) {
+    await configured();
     if (typeof path !== 'string' || !path.startsWith('/api/')) throw Error('Неизвестный адрес API атласа.');
     const url = new URL(path, api);
     if (url.origin !== api || !url.pathname.startsWith('/api/') || url.username || url.password) {
@@ -47,12 +94,14 @@
     }
   }
   async function apiFetch(path, options) {
+    await configured();
     const token = member()?.token;
     const response = await request(path, options, token);
     if (response.status === 401 && token && member()?.token === token) remove(session);
     return response;
   }
   async function begin(view) {
+    await configured();
     const verifier = random(), state = random();
     const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
     write(pending, {verifier, state, view: validView(view), until: Date.now() + 20 * 60 * 1000});
@@ -92,12 +141,38 @@
     }
     return false;
   }
+  function saveGrant(data, view) {
+    const {access_token, token_type, expires_in} = data;
+    if (typeof access_token !== 'string' || !/^[A-Za-z0-9._~-]{20,512}$/.test(access_token) ||
+        typeof token_type !== 'string' || token_type.toLowerCase() !== 'bearer' ||
+        !Number.isFinite(expires_in) || expires_in <= 0) throw Error('Сервер не подтвердил сессию. Повторите вход.');
+    write(session, {token: access_token, until: Date.now() + expires_in * 1000});
+    write(intent, validView(view));
+    remove(pending);
+    location.replace(root.href);
+  }
+
   async function signIn(view = '') {
+    await configured();
+    const initData = launchData || window.Telegram?.WebApp?.initData;
+    if (typeof initData === 'string' && initData.length > 0 && initData.length <= 16384) {
+      const response = await request('/api/pages/miniapp', {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({initData})});
+      if (response.ok) {
+        launchData = null;
+        return saveGrant(await response.json(), view);
+      }
+      if (![400, 401, 404, 409].includes(response.status)) {
+        throw Error('Сервер не подтвердил вход через Архо. Попробуйте позже.');
+      }
+      // An expired or previously used launch needs a new, interactive Telegram authorization.
+    }
     const landing = new URL('auth/start.html', root);
     if (validView(view)) landing.searchParams.set('view', view);
     if (!openExternal(landing)) await begin(view);
   }
   async function signOut() {
+    await configured();
     const saved = member();
     remove(pending);
     remove(intent);
@@ -116,6 +191,7 @@
     return validView(value);
   }
   async function finish(fragment) {
+    await configured();
     const saved = read(pending);
     const code = fragment.get('code');
     if (!saved || saved.until <= Date.now() || fragment.getAll('code').length !== 1 ||
@@ -130,17 +206,10 @@
     if (!response.ok) throw Error(response.status >= 500 ?
       'Сервер временно не смог подтвердить вход. Попробуйте ещё раз.' :
       'Подтверждение истекло. Начните вход заново.');
-    const {access_token, token_type, expires_in} = await response.json();
-    if (typeof access_token !== 'string' || !/^[A-Za-z0-9._~-]{20,512}$/.test(access_token) ||
-        typeof token_type !== 'string' || token_type.toLowerCase() !== 'bearer' ||
-        !Number.isFinite(expires_in) || expires_in <= 0) throw Error('Сервер не подтвердил сессию. Повторите вход.');
-    write(session, {token: access_token, until: Date.now() + expires_in * 1000});
-    write(intent, validView(saved.view));
-    remove(pending);
-    location.replace(root.href);
+    saveGrant(await response.json(), saved.view);
   }
 
-  window.AtlasSession = Object.freeze({fetch: apiFetch, signIn, signOut,
+  window.AtlasSession = Object.freeze({ready, fetch: apiFetch, signIn, signOut,
     isSignedIn: () => Boolean(member()), consumeIntent});
 
   const page = document.documentElement.dataset.atlasAuth;

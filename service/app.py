@@ -7,6 +7,7 @@ import hmac
 import json
 import math
 import os
+import secrets
 from pathlib import Path
 import shutil
 import tempfile
@@ -23,6 +24,7 @@ from access import SESSION_COOKIE, SESSION_LIFETIME, issue_device_code, redeem, 
 from profiles import NicknameTaken, leaderboard, save_nickname
 import telegram_auth
 import model_view
+import pages_gateway
 from urllib.parse import urlparse
 from media import MAX_FILE, MediaError
 from pipeline import Pipeline, now, record_event, safe_json, scene_heights
@@ -235,13 +237,23 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
     model_view.register(app, store, level_of)
     telegram = telegram_auth.register(app, store, limits, set_session)
 
+    pages = pages_gateway.PagesGateway(app, store, telegram, limits)
+
     @app.middleware("http")
     async def user_session(req, call_next):
         path = req.url.path
+        if path.startswith("/api/pages/") or (
+            path.startswith("/api/") and req.headers.get("origin") == pages_gateway.ORIGIN
+        ):
+            return await pages.cross_origin(req, call_next)
+        req.state.pages = False
+        public_broker = path in pages_gateway.BROWSER_PATHS
+        if public_broker and not pages.enabled(req):
+            return JSONResponse({"detail": "Эта функция не подключена."}, status_code=404)
         member = await run_in_threadpool(resolve, store, req.cookies.get(SESSION_COOKIE))
         req.state.member = member
         req.state.participant = store.mac("member/" + member["id"]) if member else None
-        if not member and path not in ("/join", "/api/health") and path not in telegram_auth.PUBLIC_PATHS:
+        if not member and not public_broker and path not in ("/join", "/api/health") and path not in telegram_auth.PUBLIC_PATHS:
             if path in ("/", "/atlas", "/atlas/") or (
                 "text/html" in req.headers.get("accept", "") and not path.startswith("/api/")
             ):
@@ -258,7 +270,7 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
             response = await call_next(req)
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "origin" if path.startswith("/auth/telegram/") else "same-origin"
+        response.headers["Referrer-Policy"] = "origin" if path.startswith("/auth/telegram/") else ("no-referrer" if public_broker else "same-origin")
         return response
 
     def same_origin(req):
@@ -271,15 +283,26 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
             parsed.scheme in ("http", "https") and parsed.netloc == req.url.netloc
         )
 
+    public_join_template = (BASE / "pages_join.html").read_text(encoding="utf-8")
     join_template = (BASE / "join.html").read_text(encoding="utf-8")
 
     def join_destination(request):
+        if pages.enabled(request) and request.query_params.get("next") == "pages":
+            return "/pages/finish"
         return "/atlas" if request.query_params.get("next") in ("atlas", "/atlas") else "/"
 
     def join_redirect(request):
         return RedirectResponse(join_destination(request), status_code=303)
 
     def join_page(request, message="", status=200):
+        if pages.enabled(request) and not message and request.query_params.get("invite") != "1":
+            action = "link" if request.state.member else "login"
+            nonce = secrets.token_urlsafe(24)
+            html = public_join_template.replace("TELEGRAM_ACTION", action).replace("PAGE_NONCE", nonce)
+            return HTMLResponse(html, headers={
+                "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'; "
+                f"style-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+            })
         return HTMLResponse(
             join_template.replace("TELEGRAM_HIDDEN", "" if telegram.available(request) else "hidden").replace(
                 "JOIN_ACTION", "/join?next=atlas" if join_destination(request) == "/atlas" else "/join").replace(
@@ -290,6 +313,8 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
 
     @app.get("/join")
     def join_form(request: Request):
+        if join_destination(request) == "/pages/finish" and not telegram.status(request)["linked"]:
+            return join_page(request)
         return join_redirect(request) if request.state.member else join_page(request)
 
     @app.post("/join")
@@ -333,6 +358,8 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
         return response
 
     def is_curator(req):
+        if req.state.pages:
+            return False
         if req.state.member and req.state.member["role"] == "curator":
             return True
         value = req.headers.get("authorization", "").removeprefix("Bearer ")
@@ -450,10 +477,13 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
     def health(request: Request):
         with store.db() as conn:
             conn.execute("SELECT 1").fetchone()
+        status = {"ready": True}
+        if pages.enabled(request):
+            status.update(pages_protocol=1, public_enrollment=True)
         if not request.state.member:
-            return {"ready": True}
+            return status
         return {
-            "ready": True,
+            **status,
             "anchors": len(anchors),
             "vision": "opencv",
             "site": "rnimu-campus-xz-v1",
@@ -461,7 +491,7 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
 
     @app.get("/api/me")
     def whoami(request: Request):
-        return {"role": request.state.member["role"], "auth_mode": "invite"}
+        return {"role": request.state.member["role"], "auth_mode": "pages" if request.state.pages else "invite"}
 
     @app.get("/atlas")
     @app.get("/atlas/")
@@ -525,7 +555,7 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
         return FileResponse(BASE / "geo" / "landmarks.json", media_type="application/json")
 
     @app.get("/api/coverage")
-    def coverage(level: str = "outside"):
+    def coverage(request: Request, level: str = "outside"):
         selected = level_of(level)
         with store.db() as conn:
             rows = [
@@ -544,6 +574,8 @@ def create_app(root=None, engine=None, anchors=None, site=None, review_token=Non
                 stats[row["status"]] += 1
         result.setdefault("level", selected)
         result.setdefault("counts", stats)
+        if request.state.pages and not request.state.member:
+            return pages_gateway.public_coverage(result)
         return result
 
     @app.get("/api/submissions")
