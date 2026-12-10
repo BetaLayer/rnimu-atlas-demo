@@ -134,12 +134,14 @@ def build(runtime, inventory, target, revision):
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
             work = Path(tmp.name)
         with ZipFile(work, 'w', compression=ZIP_DEFLATED) as archive:
+            with inventory.open('rb') as src:
+                write_file(archive, 'RUNTIME-SHA256SUMS.txt', src, RUNTIME_INVENTORY_DIGEST)
             for name, sha in sorted(blobs.items()):
                 write_file(archive, name, io.BytesIO(git('cat-file', 'blob', sha)))
             for name, (path, expected) in sorted(files.items()):
                 with path.open('rb') as source:
                     write_file(archive, 'runtime/' + name, source, expected)
-        expected_names = set(blobs) | {'runtime/' + name for name in files}
+        expected_names = set(blobs) | {'runtime/' + name for name in files} | {'RUNTIME-SHA256SUMS.txt'}
         with ZipFile(work) as archive:
             if set(archive.namelist()) != expected_names or len(archive.infolist()) != len(expected_names):
                 raise ValueError('Output ZIP paths differ from the allowlist')

@@ -1,0 +1,67 @@
+name: Windows PC release check
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha256:
+        description: SHA-256 of the public Windows x64 release ZIP
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  installed-kit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check the public archive and test with an offline tunnel fixture
+        shell: powershell
+        env:
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid release checksum.' }
+          $asset = 'https://github.com/BetaLayer/rnimu-atlas-demo/releases/download/windows-pc-v1/Atlas-Windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'atlas-public.zip'
+          curl.exe --fail --location --retry 3 --max-time 300 --output $zip $asset
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed.' }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:EXPECTED_SHA256) { throw 'Checksum mismatch.' }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'Атлас Windows test'
+          Add-Type -Assembly System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $unpacked)
+          $starts = @(Get-ChildItem -LiteralPath $unpacked -Filter Start-Atlas.cmd -Recurse -File)
+          if ($starts.Count -ne 1) { throw 'Expected exactly one server launcher.' }
+          $kit = $starts[0].DirectoryName
+          $tunnel = Join-Path $kit 'runtime\cloudflared.exe'
+          & $tunnel --version
+          if ($LASTEXITCODE -ne 0) { throw 'The bundled cloudflared executable failed.' }
+          $stub = Join-Path $env:RUNNER_TEMP 'test-tunnel.exe'
+          Add-Type -OutputAssembly $stub -OutputType ConsoleApplication -TypeDefinition @'
+          using System;
+          using System.Threading;
+          public class TestTunnel {
+              public static int Main(string[] args) {
+                  if (args.Length == 1 && args[0] == "--version") {
+                      Console.WriteLine("atlas-offline-ci-fixture-v1");
+                      return 0;
+                  }
+                  var url = Array.IndexOf(args, "--url");
+                  Uri endpoint;
+                  if (url < 0 || url + 1 >= args.Length || !Uri.TryCreate(args[url + 1], UriKind.Absolute, out endpoint) ||
+                      endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1") return 2;
+                  Console.Error.WriteLine("| https://atlas-ci-fixture.trycloudflare.com |");
+                  Thread.Sleep(Timeout.Infinite);
+                  return 0;
+              }
+          }
+          '@
+          Copy-Item -LiteralPath $stub -Destination $tunnel -Force
+          $python = Join-Path $kit 'runtime\python\python.exe'
+          & $python -X utf8 scripts/windows_pc_smoke.py $kit
+          if ($LASTEXITCODE -ne 0) { throw 'Atlas Windows acceptance failed.' }
