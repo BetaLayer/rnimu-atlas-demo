@@ -96,6 +96,8 @@
   }
   async function load(message='') {
     const version = ++viewVersion;
+    if (session) await session.ready;
+    if (viewVersion !== version || !dialog.open) return;
     if (!session?.isSignedIn()) return login();
     $('rank-signin').hidden = $('rank-retry').hidden = true;
     notice('Загружаем профиль…');
@@ -119,7 +121,7 @@
     const when = Number.isNaN(time.getTime()) ? '' : ' · ' + dateFormat.format(time);
     item.append(node('strong', (row.kind === 'video' ? 'Видео' : 'Фото') + ' · ' + level), node('span', (statuses[row.status] || 'Принята') + when));
     if (row.reason) item.append(node('small',row.reason));
-    if (row.preview_url && /^[0-9a-f-]{36}$/.test(row.id)) {
+    if (row.preview_url && /^(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(row.id)) {
       const button = node('button','Посмотреть кадр');
       button.type = 'button';
       button.className = 'rank-link';
