@@ -121,6 +121,20 @@ def check(browser, root, glb, fallback):
       document.querySelector('[data-mode="3d"]').click();
     }""")
     page.emulate_media(reduced_motion='no-preference')
+    # Simulate one second between frames. A missed first frame must never
+    # collapse the entire transition into an instantaneous floor swap.
+    delayed=page.evaluate("""()=>{
+      const raf=window.requestAnimationFrame, heights=[];
+      let cb=null, now=performance.now();
+      const section={height:7.98, slope:0, frame:0, limit:()=>26, apply:h=>heights.push(h)};
+      try {
+        window.requestAnimationFrame=f=>{cb=f;return 1};
+        campusMap.section.move.call(section,'outside',()=>{});
+        for(let i=0;section.frame && i<12;i++) cb(now+=1000);
+      } finally {window.requestAnimationFrame=raf}
+      return heights;
+    }""")
+    assert len(delayed)>=7 and delayed[0]==7.98 and delayed[-1]==26 and delayed==sorted(delayed),delayed
     page.evaluate("""()=>{
       window.cuts=[];
       const s=campusMap.section, apply=s.apply.bind(s);

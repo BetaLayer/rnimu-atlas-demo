@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
-import {BuildingSection, isLevel, reducedMotion} from './section.js';
+import {BuildingSection, isLevel, transitionTime} from './section.js';
 import {finish, lightScene} from './finishes.js';
 import {createRoomNumbers} from './room-numbers.js';
 import {inspectPortal, linkPortal, walkView} from './portal.js';
@@ -221,10 +221,10 @@ async function start() {
     const to=destination.eye.clone().sub(destination.target);
     const a=dir.length(), b=to.length();
     const rot=new THREE.Quaternion().setFromUnitVectors(dir.normalize(),to.normalize());
-    const start=performance.now();
+    const progress=transitionTime(duration,descend?10:6);
     const animate=now=>{
       if(ticket!==frame) return;
-      const t=duration && !reducedMotion()?Math.min(1,(now-start)/duration):1;
+      const t=progress(now);
       const k=ease(t);
       const target=from.target.clone().lerp(destination.target,k);
       const offset=dir.clone().applyQuaternion(new THREE.Quaternion().slerp(rot,k));
@@ -251,7 +251,7 @@ async function start() {
       render();
       if(t===1)done();
     };
-    animate(start);
+    animate();
   }
   function changeSection(id,reset=false){
     if(!isLevel(id))return;
@@ -309,10 +309,10 @@ async function start() {
     const travel=()=>{
       stop();
       const ticket=frame;
-      const start=performance.now();
+      const progress=transitionTime(3950,20);
       const tick=now=>{
         if(ticket!==frame)return;
-        const t=reducedMotion()?1:Math.min(1,(now-start)/3950);
+        const t=progress(now);
         const q=outward?1-ease(t):ease(t);
         const pose=walkView(portal,q);
         // Turn towards the length of the corridor only once clear of the
@@ -327,18 +327,18 @@ async function start() {
         changePose(pose);
         render();
       };
-      tick(start);
+      tick();
     };
     const approach=walkView(portal,outward?1:0);
     if(outward){approach.target.x=approach.eye.x+6;approach.target.y=approach.eye.y+.30;}
     // Keep an eye-level turn inside the room rather than orbiting through a wall.
     if(outward||atDoor) {
-      const first=currentPose(), start=performance.now();
+      const first=currentPose(), progress=transitionTime(720);
       stop();
       const ticket=frame;
       const turn=now=>{
         if(ticket!==frame)return;
-        const t=reducedMotion()?1:Math.min(1,(now-start)/720);
+        const t=progress(now);
         const k=ease(t);
         const eye=first.eye.clone().lerp(approach.eye,k);
         const dir=first.target.clone().sub(first.eye).normalize();
@@ -351,7 +351,7 @@ async function start() {
         render();
         if(t===1)travel();
       };
-      turn(start);
+      turn();
     }else fly(approach,1100,travel,'court');
   }
 

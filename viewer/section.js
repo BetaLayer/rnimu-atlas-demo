@@ -6,6 +6,20 @@ export const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion:
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
 
+// Shader compilation or a busy WebView can delay the first paint past the
+// nominal duration. Limit each rendered step so we still see the building
+// open, even on a cold GPU. RAF timestamps can slightly precede the click.
+export function transitionTime(duration, steps=6) {
+  let last=performance.now(), elapsed=0;
+  return (now=last) => {
+    if (!duration || reducedMotion()) return 1;
+    const stamp=Math.max(last,now);
+    elapsed+=Math.min(stamp-last,duration/steps);
+    last=stamp;
+    return elapsed>=duration-1e-6 ? 1 : elapsed/duration;
+  };
+}
+
 export function detailPlan(data,pose=null) {
   // The frame receives only registered public geometry and the current pose.
   // No credentials, photos, upload/pick state or unrelated campus JSON.
@@ -186,10 +200,9 @@ export class BuildingSection {
     cancelAnimationFrame(this.frame);
     const start = this.height, end = this.limit(id), tilt = this.slope;
     const duration = Math.min(780, 360 + Math.abs(end-start)*19);
-    const immediate = !animate || reducedMotion() || (start === end && !tilt);
-    const begin = performance.now();
+    const progress = transitionTime(animate && (start!==end || tilt) ? duration : 0);
     const update = now => {
-      const t = immediate ? 1 : clamp((now-begin)/duration,0,1);
+      const t = progress(now);
       const ease = t*t*(3-2*t);
       const done = t===1;
       // A slight sweep across Z avoids entire horizontal roofs popping in
@@ -199,6 +212,6 @@ export class BuildingSection {
       this.apply(lerp(start,end,ease), sweep);
       render(ease,done);
     };
-    update(begin);
+    update();
   }
 }
