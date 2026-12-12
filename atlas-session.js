@@ -4,7 +4,7 @@
   const root = new URL('.', document.currentScript.src);
   let api = null;
   let prefix = null;
-  let configError = 'Сервер атласа ещё не подключён. Можно сохранить ZIP-черновик на устройстве.';
+  let configError = 'Сервер атласа ещё не подключён. Файл и ракурс можно скачать в ZIP.';
   const pending = 'login', session = 'member', intent = 'after-login';
   const validView = view => ['upload', 'profile'].includes(view) ? view : '';
   const status = message => { document.getElementById('auth-status').textContent = message; };
@@ -35,7 +35,7 @@
         }
       } catch { /* a private browsing context can disable storage */ }
     } catch {
-      configError = 'Не удалось прочитать настройки сервера. Обновите карту или сохраните ZIP-черновик.';
+      configError = 'Не удалось прочитать настройки сервера. Обновите карту или скачайте файл и ракурс в ZIP.';
     } finally { clearTimeout(timeout); }
   }
   const ready = loadConfig();

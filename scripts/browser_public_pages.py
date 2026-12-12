@@ -187,16 +187,28 @@ def check_guest(page, width):
     page.locator(".search-hit").first.click()
     expect(page.locator("#current-floor")).to_have_text("Этаж 4")
     page.locator('[data-mode="plan"]').click()
-    page.locator('[data-draft]:visible').first.click()
+    expect(page.locator('[data-draft]')).to_have_count(0)
+    page.locator('[data-add]:visible').first.click()
     expect(page.locator("#flow-title")).to_have_text("Где вы стояли?")
     page.click("#flow-close")
     page.click("#recommend")
     page.click("#rec-use")
+    expect(page.locator("#flow-signin")).to_be_visible()
+    expect(page.locator("#flow-offline")).to_be_hidden()
+    expect(page.locator("#flow-card")).not_to_contain_text("черновик")
+    page.click("#flow-close")
+    # The explicit device-only URL still works without sending an upload.
+    page.goto(HOME + "?view=draft")
+    expect(page.locator("#flow-title")).to_have_text("Где вы стояли?")
+    page.evaluate("""() => {
+        for (const x of [59, 57]) document.dispatchEvent(
+          new CustomEvent('campus-pick', {detail:{x, y:16, z:9}}));
+    }""")
     photo = image_file(width)
     page.locator("#flow-file").set_input_files(photo)
     # Guests may keep their work without contacting the upload API.
     with page.expect_download() as download:
-        page.locator("#flow-offline:visible, #flow-save:visible:enabled").first.click()
+        page.locator("#flow-save").click()
     with ZipFile(download.value.path()) as archive:
         pose = json.loads(archive.read("pose.json"))
         assert pose["level"] == "4"
@@ -214,7 +226,10 @@ def upload_signed_in(page, photo, width):
     page.click("#rank-close")
     page.click("#recommend")
     page.click("#rec-use")
+    expect(page.locator("#flow-offline")).to_be_hidden()
+    expect(page.locator("#flow-save")).to_have_text("Отправить в атлас")
     page.locator("#flow-file").set_input_files(photo)
+    expect(page.locator("#flow-save")).to_be_disabled()
     page.locator("#share-consent").check()
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/submissions" and r.request.method == "POST") as received:
         page.click("#flow-save")

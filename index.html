@@ -246,12 +246,12 @@ button.rank-link { text-decoration: underline; }
       <input type="file" id="flow-file" accept="image/*,video/*" class="visually-hidden">
       <label id="online-consent" class="upload-consent" hidden><input type="checkbox" id="share-consent"><span>Разрешаю использовать файл для реконструкции. После проверки превью увидят зарегистрированные участники атласа.</span></label>
       <button type="button" class="primary" id="flow-signin" hidden>Войти для отправки</button>
-      <button type="button" class="primary" id="flow-save" hidden>Скачать черновик</button>
-      <button type="button" class="rank-link" id="flow-offline" hidden>Сохранить черновик</button>
+      <button type="button" class="primary" id="flow-save" hidden>Отправить в атлас</button>
+      <button type="button" class="rank-link" id="flow-offline" hidden>Скачать файл и ракурс в ZIP</button>
     </aside>
     <div id="toast" role="status" aria-live="polite" hidden></div>
   </section>
-  <div class="map-credit"><button class="draft-button" data-draft type="button">Черновик без сети</button><!-- optional:rnimu-invited-group --><span>Поэтажный план РНИМУ</span><span id="model-layer-status" hidden> · Фотомодель</span><span id="osm-credit" hidden> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a></span></div>
+  <div class="map-credit"><!-- optional:rnimu-invited-group --><span>Поэтажный план РНИМУ</span><span id="model-layer-status" hidden> · Фотомодель</span><span id="osm-credit" hidden> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a></span></div>
 </main>
 <div class="phone-action"><button data-add class="primary"><svg class="ico"><use href="#i-camera"/></svg>Добавить фото</button></div>
 
@@ -715,7 +715,7 @@ button.rank-link { text-decoration: underline; }
     const needsLogin = fileStep && !draftOnly && !signedIn();
     $('online-consent').hidden = !(fileStep && !draftOnly && signedIn());
     $('flow-signin').hidden = !needsLogin;
-    $('flow-offline').hidden = !(fileStep && !draftOnly);
+    $('flow-offline').hidden = true;
     $('file-label').hidden = !fileStep || needsLogin;
     $('flow-file').disabled = !fileStep || needsLogin;
     $('flow-save').hidden = !fileStep || needsLogin;
@@ -757,8 +757,8 @@ button.rank-link { text-decoration: underline; }
     if (lastTrigger?.isConnected) lastTrigger.focus({preventScroll:true});
   }
   all('[data-add]').forEach(b=>b.addEventListener('click',()=>startFlow(b,false)));
-  all('[data-draft]').forEach(b => b.addEventListener('click', () => startFlow(b, false, true)));
   listen('flow-offline','click', () => {
+    if (state.busy || state.stage !== 'file') return;
     draftOnly = true;
     syncFlow();
     if (state.file) $('flow-save').click();
@@ -772,7 +772,8 @@ button.rank-link { text-decoration: underline; }
       }));
       await session.signIn('upload');
     } catch (error) {
-      toast(error.message || 'Не удалось начать вход. Можно сохранить черновик.');
+      if (state.stage === 'file') $('flow-offline').hidden = false;
+      toast(error.message || 'Не удалось начать вход. Повторите попытку.');
     } finally {button.disabled = false;}
   });
   listen('rec-use','click',()=>startFlow($('recommend'),true));
@@ -812,6 +813,7 @@ button.rank-link { text-decoration: underline; }
       invalidateFile();syncFlow();toast('Выберите фотографию или видео');return;
     }
     state.file=f;
+    $('flow-offline').hidden = true;
     if ($('file-text')) $('file-text').textContent=f.name;
     else $('flow-sub').textContent=f.name;
     updateSave();
@@ -819,7 +821,7 @@ button.rank-link { text-decoration: underline; }
 
   function updateSave() {
     $('flow-save').disabled = !state.file || state.busy || (!draftOnly && (!$('share-consent').checked || !signedIn()));
-    $('flow-save').textContent = !draftOnly ? (state.busy ? 'Отправляем…' : 'Отправить в атлас') : 'Скачать черновик';
+    $('flow-save').textContent = !draftOnly ? (state.busy ? 'Отправляем…' : 'Отправить в атлас') : 'Скачать ZIP';
   }
   listen('share-consent','change',updateSave);
 
@@ -878,10 +880,11 @@ button.rank-link { text-decoration: underline; }
     if (state.busy||!state.file||!state.eye||!state.aim) return;
     if (!draftOnly && !signedIn()) {
       syncFlow();
-      toast('Сеанс завершился. Войдите снова или сохраните черновик.');
+      toast('Сеанс завершился. Войдите снова для отправки.');
       return;
     }
     if (!draftOnly && !$('share-consent').checked) return;
+    $('flow-offline').hidden = true;
     state.busy=true;updateSave();
     const file=state.file;
     const basename=file.name.split(/[\\/]/u).pop().replace(/[\u0000-\u001f:\u007f]/gu,'_')||'media';
@@ -899,10 +902,11 @@ button.rank-link { text-decoration: underline; }
       const href=URL.createObjectURL(archive),a=document.createElement('a');
       a.href=href; a.download='rnimu-ракурс-'+state.level+'.zip';document.body.append(a);a.click();a.remove();
       setTimeout(()=>URL.revokeObjectURL(href),15000);
-      state.busy=false;closeFlow();toast('Черновик готов к скачиванию');
+      state.busy=false;closeFlow();toast('ZIP с файлом и ракурсом готов');
     } catch (error) {
       if (error.status === 401) syncFlow();
-      toast(!draftOnly ? (error.name==='TypeError' ? 'Связь прервалась. Проверьте «Мои заявки» перед повтором.' : error.message) : 'Не удалось собрать черновик. Попробуйте ещё раз.');
+      if (!draftOnly && state.stage === 'file') $('flow-offline').hidden = false;
+      toast(!draftOnly ? (error.name==='TypeError' ? 'Связь прервалась. Проверьте «Мои заявки» перед повтором.' : error.message) : 'Не удалось создать ZIP. Попробуйте ещё раз.');
     } finally {
       state.busy=false;updateSave();
     }
