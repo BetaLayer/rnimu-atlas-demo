@@ -5,6 +5,8 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {BuildingSection, isLevel, transitionTime} from './section.js';
 import {finish, lightScene} from './finishes.js';
 import {createRoomNumbers} from './room-numbers.js';
+import {indoorLighting, lookAround, doorwayPath} from './interior.js';
+import {inspectSketches, sketches} from './sketches.js';
 import {inspectPortal, linkPortal, walkView} from './portal.js';
 
 const $ = id => document.getElementById(id);
@@ -18,7 +20,7 @@ const binary=id=>Uint8Array.from(atob($(id).textContent),c=>c.charCodeAt(0));
 async function incoming() {
   if($('local-model')){
     const stream = new Blob([binary('local-plan')]).stream().pipeThrough(new DecompressionStream('gzip'));
-    return {campusModel:binary('local-model').buffer, campusPlan:await new Response(stream).json(), campusLevel:'4'};
+    return {campusModel:binary('local-model').buffer, campusPlan:await new Response(stream).json(), campusLevel:'4',campusFocus:'photos'};
   }
   return new Promise(resolve=>{
     function receive(event){
@@ -39,12 +41,18 @@ function prepare(root,section) {
     const main=!context.has(category.name);
     category.traverse(mesh=>{
       if(!mesh.isMesh) return;
-      const keyFor=m=>m.uuid+':'+main;
+      const keyFor=m=>m.uuid+':'+main+':'+(mesh.userData.draftKey||'');
       function choose(m) {
         const key=keyFor(m);
         if(!materials.has(key)) {
           const material=m.clone();
           if(material.transmission>0) material.transmission=0;
+          if(mesh.userData.draftKey && material.name==='int_light') {
+            material.emissive.set(0xfffbe0);material.emissiveIntensity=1.2;
+          }
+          if(mesh.userData.draftKey && material.name==='int_window') {
+            material.emissive.set(0xc5e3fc);material.emissiveIntensity=.45;
+          }
           if(material.name==='calcite')finish(material,'wall');
           if(material.name==='smooth_stone')finish(material,'slab');
           materials.set(key,material);
@@ -75,6 +83,7 @@ function prepare(root,section) {
     group.forEach(o=>o.removeFromParent());
     const batch=new THREE.Mesh(g,source.material);
     batch.name=source.name;
+    batch.userData.draftKey=source.userData.draftKey;
     batch.userData.sectioned=source.userData.sectioned;
     root.add(batch);
     singles.push(batch);
@@ -88,7 +97,7 @@ function prepare(root,section) {
 }
 
 async function start() {
-  const {campusModel,campusPlan:data,campusLevel} = await incoming();
+  const {campusModel,campusPlan:data,campusLevel,campusFocus} = await incoming();
   if(!data?.levels || !isLevel(campusLevel))throw Error('Missing floor registration');
   const model = (await new GLTFLoader().parseAsync(campusModel,'')).scene;
   model.updateMatrixWorld(true);
@@ -110,6 +119,8 @@ async function start() {
     finish(layer.floor.material,'floor');
     finish(layer.partition.material[0],'wall');
   }
+  const studies=inspectSketches(model,data);
+  const lighting=indoorLighting(scene,model,studies);
   const targets=prepare(model,section);
   linkPortal(portal,section);
   lightScene(scene,renderer);
@@ -126,6 +137,10 @@ async function start() {
   let current=campusLevel, last=current==='outside'?'4':current;
   let atDoor=false, inside=false, overhead=true, motion=0, frame=0, width=0, height=0;
   let skip=false;
+  const drafts=sketches(studies,data,targets,{
+    visit:showDraft, overview:a=>changeSection(a.level,true), focus:focusRoom,
+    redraw:()=>{renderer.shadowMap.needsUpdate=true;render();}
+  });
 
   function resize(){
     width=Math.max(1,canvas.clientWidth);
@@ -150,13 +165,14 @@ async function start() {
     canvas.dataset.level=current;
     canvas.dataset.cut=String(+section.height.toFixed(3));
     canvas.dataset.moving=(motion||section.frame)?'1':'0';
-    if(!show)return;
+    if(!show){$('draft-pin').hidden=true;return;}
     const project=(x,z)=>{
       const p=v(x,layer.y+.55,z).project(camera);
       return p.z>=1||p.z< -1?{x:-1,y:-1}:{x:(p.x+1)*width/2,y:(1-p.y)*height/2};
     };
+    drafts.position(current,project,show,width,height);
     const pixels=height / (2*orbit.getDistance()*Math.tan(camera.fov*Math.PI/360));
-    const avoid=[...document.querySelectorAll('nav,.views,#walk')].map(e=>e.getBoundingClientRect());
+    const avoid=[...document.querySelectorAll('nav,.views,#draft-controls button:not([hidden]),#draft-panel:not([hidden]),#draft-pin:not([hidden])')].map(e=>e.getBoundingClientRect());
     numbers(data.levels[current].rooms,project,width,height,null,avoid,pixels);
   }
   function changePose({eye,target,fov}) {
@@ -191,14 +207,19 @@ async function start() {
     current=id;
     if(id!=='outside') last=id;
     for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.section===id));
-    $('walk').hidden=!portal;
+    drafts.update(drafts.byId(menu.value));
+    orbit.enabled=!drafts.active;
+    lighting(drafts.active);
+    renderer.shadowMap.needsUpdate=true;
+    $('walk').hidden=!portal || !!drafts.active || drafts.editing;
+    canvas.dataset.study=drafts.active?.type || '';
     $('walk').querySelector('span').textContent=inside?'Выйти во двор':'Войти со двора';
     $('walk').querySelector('svg').style.transform=inside?'scaleX(-1)':'';
     canvas.dataset.inside=String(inside);
     canvas.dataset.ready=String(menu.selectedIndex);
   }
   function stop(){
-    if(menu.value!=='mural' && section.height<26 && !section.frame && !overhead) section.apply(26);
+    if(!drafts.active && menu.value!=='mural' && section.height<26 && !section.frame && !overhead) section.apply(26);
     ++frame;
     cancelAnimationFrame(motion);
     motion=0;
@@ -208,7 +229,7 @@ async function start() {
   function fly(destination,duration=720,done=()=>{},arrival=''){
     stop();
     const ticket=frame;
-    const from=currentPose();
+    const from=currentPose(), startCut=section.height;
     const inCourt=p=>p.x>104 && p.x<139 && p.z>15 && p.z<65 && p.y<21;
     const direct=arrival==='court' && inCourt(from.eye);
     const descend=arrival && !direct;
@@ -221,7 +242,7 @@ async function start() {
     const to=destination.eye.clone().sub(destination.target);
     const a=dir.length(), b=to.length();
     const rot=new THREE.Quaternion().setFromUnitVectors(dir.normalize(),to.normalize());
-    const progress=transitionTime(duration,descend?10:6);
+    const progress=transitionTime(duration,arrival==='draft'?20:descend?10:6);
     const animate=now=>{
       if(ticket!==frame) return;
       const t=progress(now);
@@ -234,12 +255,20 @@ async function start() {
       }else if(descend){
         // Move horizontally above the roofline first. A straight interpolation
         // from the overview would pass through the opposite wing of the court.
-        const align=smooth(t,low?.18:0,.74);
-        const drop=smooth(t,.54,1);
+        const align=smooth(t,low?.18:0,arrival==='draft'?.60:.74);
+        const drop=arrival==='draft'?smooth(t,.44,.86):smooth(t,.54,1);
         eye.copy(from.eye).lerp(gate,align);
-        eye.y=lerp(from.eye.y,gate.y,smooth(t,0,low?.25:.69));
+        eye.y=lerp(from.eye.y,gate.y,smooth(t,0,low?.25:arrival==='draft'?.56:.69));
         eye.addScaledVector(destination.eye.clone().sub(gate),drop);
-        target.copy(from.target).lerp(destination.target,smooth(t,low?.15:0,.72));
+        target.copy(from.target).lerp(destination.target,smooth(t,low?.15:0,arrival==='draft'?.61:.72));
+        if(arrival==='draft'){
+          // Keep the plan open until the eye is below the study ceiling.
+          const lowCut=section.limit(current);
+          const opening=lerp(startCut,lowCut,smooth(t,0,.30));
+          const walls=lerp(opening,lowCut+2.42,smooth(t,.757,.945));
+          const cut=lerp(walls,26,smooth(t,.937,1));
+          if(section.height!==cut)section.apply(cut);
+        }
         if(arrival==='mural' && t>.7){
           // Open the double-height gallery until the eye is below the ceiling.
           const ceiling=Math.max(11.9,eye.y-.5);
@@ -256,7 +285,8 @@ async function start() {
   function changeSection(id,reset=false){
     if(!isLevel(id))return;
     const elevated=!overhead || orbit.getPolarAngle()>1.27 || orbit.getDistance()<6;
-    if(current===id && !elevated && !reset) return;
+    if(current===id && !elevated && !reset && !drafts.editing) return;
+    drafts.reset();
     stop();
     if(portal)portal.leaf.rotation.y=0;
     inside=false;atDoor=false;overhead=true;
@@ -286,6 +316,9 @@ async function start() {
   }
   function preset(name) {
     if(name==='overview') {changeSection(current,true);return;}
+    const sketch=drafts.byId(name);
+    if(sketch){drafts.choose(sketch);return;}
+    drafts.reset();
     inside=false;atDoor=false;overhead=false;
     if(portal)portal.leaf.rotation.y=0;
     const views={
@@ -299,6 +332,49 @@ async function start() {
     sync(name==='mural'?'2':'outside');
     section.move('outside',render);
     fly(target,850,()=>{},name);
+  }
+  // The door is a shared point in world coordinates, not a second model.
+  // Align with the jamb before crossing, then look back into the new space.
+  function throughDoor(destination,opening){
+    stop();
+    const ticket=frame, start=currentPose(), progress=transitionTime(1850,15);
+    const sample=doorwayPath(start,destination,opening);
+    const step=now=>{
+      if(frame!==ticket)return;
+      const t=progress(now);
+      motion=t===1?0:requestAnimationFrame(step);
+      changePose(sample(t));
+      render();
+    };
+    step();
+  }
+  function showDraft(a){
+    const from=drafts.active;
+    const cross=from && drafts.mate(from)===a && !motion &&
+      camera.position.distanceTo(v().fromArray(from.eye))<.32;
+    stop();
+    drafts.reset();
+    inside=false;atDoor=false;overhead=false;
+    if(portal)portal.leaf.rotation.y=0;
+    menu.value=a.id;
+    sync(a.level);
+    cancelAnimationFrame(section.frame);section.frame=0;
+    const pose={eye:v().fromArray(a.eye),target:v().fromArray(a.target),fov:camera.aspect<.82?83:66};
+    if(cross){throughDoor(pose,a.portal);return;}
+    if(from===a && camera.position.distanceTo(pose.eye)<.35){
+      section.apply(26);fly(pose,390);return;
+    }
+    fly(pose,1400,()=>{},'draft');
+  }
+  function focusRoom(a){
+    stop();
+    inside=false;atDoor=false;overhead=true;
+    menu.value='overview';
+    const target=v(a.focus[0],section.floors.get(a.level).y,a.focus[1]);
+    sync(a.level);
+    const eye=target.clone().addScaledVector(v(-.14,.91,.47).normalize(),width<550?29:19);
+    fly({eye,target,fov:49});
+    section.move(a.level,render);
   }
   function walk(){
     if(!portal)return;
@@ -355,10 +431,17 @@ async function start() {
     }else fly(approach,1100,travel,'court');
   }
 
+  lookAround(canvas,{enabled:()=>!!drafts.active&&!motion,pose:currentPose,apply:changePose,render});
   resize();
   section.apply(section.limit(current));
   changePose(fromMap(current));
   sync(current);
+  if(campusFocus==='photos' && studies.length) {
+    const a=studies[0];
+    overhead=false;menu.value=a.id;sync(a.level);
+    section.apply(26);
+    changePose({eye:v().fromArray(a.eye),target:v().fromArray(a.target),fov:camera.aspect<.82?83:66});
+  }
   document.querySelector('header').hidden=false;
   orbit.addEventListener('change',render);
   orbit.addEventListener('start',()=>{if(motion){stop();render();}});
@@ -377,6 +460,8 @@ async function start() {
     ray.setFromCamera(new THREE.Vector2((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2),camera);
     const layer=section.floors.get(current);
     const hit=section.hits(ray,layer?targets.concat(layer.targets):targets)[0];
+    const a=drafts.byId(hit?.object.userData.draftKey);
+    if(a && current===a.level){drafts.choose(a);return;}
     if(!layer&&hit?.object.userData.sectioned&&hit.point.y>.35)changeSection(last);
     else if(layer&&(!hit||!hit.object.userData.sectioned))changeSection('outside');
   });

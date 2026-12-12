@@ -169,6 +169,30 @@ def check(browser, root, glb, fallback):
             viewer.locator('#walk').click()
             expect(canvas).to_have_attribute('data-inside','false')
             print('PASS courtyard doorway in both directions')
+        if viewer.locator('#draft-tag').is_visible():
+            viewer.locator('#draft-tag').click()
+            expect(viewer.locator('#draft-panel')).to_be_visible()
+            viewer.locator('#show-drafts').uncheck()
+            expect(viewer.locator('#draft-pin')).to_be_hidden()
+            viewer.locator('#show-drafts').check()
+            viewer.locator('#draft-list button').first.click()
+            assert canvas.get_attribute('data-study') in ('room','hall')
+            current=canvas.get_attribute('data-study')
+            if viewer.locator('#draft-list button').count()==2:
+                viewer.locator('#draft-next').click()
+                assert canvas.get_attribute('data-study')!=current
+                viewer.locator('#draft-next').click()
+                expect(canvas).to_have_attribute('data-study',current)
+            expect(viewer.locator('#walk')).to_be_hidden()
+            viewer.locator('#draft-tag').click()
+            expect(viewer.locator('#draft-photo')).to_be_visible()
+            expect(viewer.locator('#draft-export')).to_be_hidden()
+            viewer.locator('#draft-close').click()
+            assert len(scenes)==1
+            print('PASS optional interiors, layer toggle, one GLB, provisional status')
+        else:
+            expect(viewer.locator('#draft-pin')).to_be_hidden()
+            expect(viewer.locator('#draft-next')).to_be_hidden()
         viewer.locator('#views-choice').select_option('mural')
         expect(canvas).to_have_attribute('data-level','2')
         assert len(scenes)==1
@@ -177,6 +201,49 @@ def check(browser, root, glb, fallback):
         page.locator('#close-campus-scene').click()
         assert page.evaluate("kept() && campusMap.level==='3'")
         print('PASS sandbox, one authorized GLB, member logout, current floor kept')
+        if len(scenes)==1 and b'campusDrafts' in glb.read_bytes():
+            page.evaluate("window.member=true")
+            page.locator('#open-campus-scene').click()
+            expect(frame).to_have_attribute('data-rendered',VERSION,timeout=45000)
+            # Ignore a message from outside the active sandbox.
+            page.evaluate("window.postMessage({type:'campus-photo-request',level:'2',near:[30,30]},'*')")
+            viewer.locator('#views-choice').select_option('draft-0')
+            viewer.locator('#draft-tag').click()
+            viewer.locator('#draft-correct').click()
+            level,number=page.evaluate("""()=>{
+                const r=campusMap.detailPlan().levels['2'].rooms;
+                return ['2', r.find(a=>r.filter(b=>a[2]===b[2]).length===1)[2]];
+            }""")
+            viewer.locator('#revision-floor').select_option(level)
+            viewer.locator('#revision-room').fill('??')
+            viewer.locator('#revision-go').click()
+            expect(viewer.locator('#revision')).to_be_visible()
+            viewer.locator('#revision-room').fill(number)
+            viewer.locator('#revision-go').click()
+            expect(canvas).to_have_attribute('data-level',level)
+            expect(viewer.locator('#draft-pin')).to_be_visible()
+            viewer.locator('#draft-tag').click()
+            viewer.locator('#draft-photo').click()
+            expect(frame).to_have_count(0)
+            assert page.evaluate("""campusMap.level==='2' && campusMap.step==='camera'
+                && !campusMap.selection.camera && !campusMap.selection.target
+                && !document.getElementById('share-consent').checked
+                && !document.getElementById('flow-file').files.length""")
+            page.locator('#flow-close').click()
+            print('PASS location correction, alternate floor, no fabricated camera or automatic upload')
+            page.goto(URL+'?view=photos')
+            expect(page.locator('#scene-enter')).to_be_visible(timeout=15000)
+            assert not page.evaluate('window.asked || false') and len(scenes)==2
+            page.locator('#close-campus-scene').click()
+            page.add_init_script('window.member=true')
+            page.goto(URL+'?view=photos')
+            expect(frame).to_have_attribute('data-rendered',VERSION,timeout=45000)
+            expect(canvas).to_have_attribute('data-study',current)
+            assert len(scenes)==3
+            page.locator('#close-campus-scene').click()
+            print('PASS direct link, guest gesture required, authorized landing in the study')
+
+
     for width in (320,375,390,430,810,1280):
         page.set_viewport_size(dict(width=width,height=750))
         assert page.evaluate("""()=>{
