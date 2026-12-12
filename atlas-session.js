@@ -6,7 +6,7 @@
   let prefix = null;
   let configError = 'Сервер атласа ещё не подключён. Файл и ракурс можно скачать в ZIP.';
   const pending = 'login', session = 'member', intent = 'after-login';
-  const validView = view => ['upload', 'profile'].includes(view) ? view : '';
+  const validView = view => ['upload', 'profile', 'model', 'photos'].includes(view) ? view : '';
   const status = message => { document.getElementById('auth-status').textContent = message; };
 
   // Only the project owner's same-origin published file specifies the destination.
