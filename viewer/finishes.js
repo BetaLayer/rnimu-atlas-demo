@@ -38,12 +38,12 @@ export function finish(material,usage) {
   return material;
 }
 
-export function lightScene(scene,renderer) {
+export function lightScene(scene,renderer,compact=false) {
   const hemi=new THREE.HemisphereLight(0xfffbf1,0xc3cbbd,1.84);
   const sun=new THREE.DirectionalLight(0xfff0d5,2.1);
   sun.position.set(-20,230,-100);
   sun.target.position.set(145,0,40);
-  sun.castShadow=true;
+  sun.castShadow=!compact;
   const size=window.innerWidth<650?1024:2048;
   sun.shadow.mapSize.set(size,size);
   Object.assign(sun.shadow.camera,{left:-238,right:238,top:209,bottom:-209,near:1,far:670});
@@ -53,7 +53,7 @@ export function lightScene(scene,renderer) {
   const rim=new THREE.DirectionalLight(0xd7e5ff,1.05);
   rim.position.set(1,.7,1);
   scene.add(hemi,sun,sun.target,rim);
-  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.enabled=!compact;
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate=false;
   renderer.shadowMap.needsUpdate=true;

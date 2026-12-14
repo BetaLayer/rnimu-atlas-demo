@@ -9,6 +9,7 @@
 body,main{margin:0;height:100vh;height:100dvh;overflow:hidden}
 main{position:relative;isolation:isolate}
 canvas,#labels{display:block;width:100%;height:100%;touch-action:none;position:absolute;inset:0}
+#light-plan{position:absolute;inset:0}
 canvas{cursor:grab}canvas:active{cursor:grabbing}#labels{pointer-events:none}
 header{position:absolute;inset:16px 16px auto;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;pointer-events:none}
 nav,.views,#status,footer{padding:4px;display:flex;gap:2px;align-items:center;background:#fdfef9;border:1px solid #d5dfd3;border-radius:14px;box-shadow:0 2px 8px #2c44341a;pointer-events:auto}
@@ -62,6 +63,7 @@ header,#draft-controls{z-index:2}
 @media(max-height:450px){#draft-controls{bottom:8px}#draft-panel{max-height:calc(100dvh - 70px)}footer{display:none}}
 </style></head>
 <body><main>
+<div id="light-plan" hidden></div>
 <canvas aria-label="Единая трёхмерная модель кампуса" tabindex="0"></canvas>
 <svg id="labels" aria-hidden="true"></svg>
 <header hidden>

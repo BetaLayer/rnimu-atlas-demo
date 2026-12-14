@@ -3,13 +3,54 @@ const ns = 'http://www.w3.org/2000/svg';
 const fontSize = 10.5;
 const namedFontSize = 12.5;
 const rowHeight = 16;
-// At this scale typical adjacent positions (4–5 m apart) have room for
-// two full numbers. The gap between thresholds avoids flicker on a pinch.
-const showDetailAt = 7;
-const hideDetailBelow = 6.3;
 const edge = 3;
 const gap = 2;
 const fontFamily = 'Arial, sans-serif';
+
+// Order once per floor in world space. A more detailed view always starts
+// with the same landmarks, even when the user pans or turns the building.
+// The label is wider than it is tall, so give adjacent rows some extra room.
+const rankings = new WeakMap();
+export function rankRooms(rooms) {
+  if(rankings.has(rooms))return rankings.get(rooms);
+  const named=[], ordinary=[], ranked=[];
+  rooms.forEach(([x,z,number,priority],index)=>{
+    const item={x,z,number:String(number),named:priority==='named',index,
+      distance:Infinity,weight:(priority==='overview' ? 1.1 : 1)*(String(number).includes('.') ? .8 : 1)};
+    (item.named?named:ordinary).push(item);
+  });
+  function add(marker){
+    ranked.push(marker);
+    for(const entry of ordinary){
+      const dx=entry.x-marker.x,dz=(entry.z-marker.z)*1.65;
+      entry.distance=Math.min(entry.distance,dx*dx+dz*dz);
+    }
+  }
+  for(const entry of named){
+    // The second floor has two doors per auditorium. Keep their two source
+    // positions searchable, with one label when both doors are in view.
+    entry.mate=named.find(other=>other!==entry && other.number===entry.number &&
+      Math.hypot(entry.x-other.x,entry.z-other.z)<9);
+    add(entry);
+  }
+  while(ordinary.length){
+    let best=0;
+    for(let i=1;i<ordinary.length;i++){
+      if(ordinary[i].distance*ordinary[i].weight>ordinary[best].distance*ordinary[best].weight)best=i;
+    }
+    add(ordinary.splice(best,1)[0]);
+  }
+  const result={ranked,named:named.length};
+  rankings.set(rooms,result);
+  return result;
+}
+
+// CSS pixels per metre, independent of DPR. At 1, 3.5, 8 and 17 px/m,
+// respectively ~2%, 10%, 34% and all ordinary rooms can receive labels.
+export function labelBudget(total,named,pixelsPerMetre) {
+  const scale=Math.max(0,Math.min(1,pixelsPerMetre/17));
+  return named+Math.min(total-named,Math.max(1,Math.round((total-named)*scale**1.45)));
+}
 
 function element(tag, attributes, parent) {
   const node = document.createElementNS(ns, tag);
@@ -48,11 +89,12 @@ function makeRows(width, height, obstacles, anchorY) {
   return rows;
 }
 
-function place(rows, anchor, width, viewportWidth, viewportHeight) {
+function place(rows, anchor, width, viewportWidth, viewportHeight, important) {
   const half = width / 2;
   let best = null;
   for (const row of rows) {
     const dy = row.y - anchor.y;
+    if (best && dy>0 && dy*dy>=best.cost) break;
     if (best && dy * dy >= best.cost) continue;
     for (const [start, end] of row.free) {
       if (end - start < width) continue;
@@ -61,6 +103,9 @@ function place(rows, anchor, width, viewportWidth, viewportHeight) {
       if (!best || cost < best.cost) best = {x, y: row.y, row, cost};
     }
   }
+  // Do not move an ordinary number onto an unrelated room when the nearest
+  // space is already taken by another room, a pin or an overlaid control.
+  if(!important && (!best || best.cost>11*11))return null;
   if (best) {
     best.row.free = subtract(best.row.free, best.x - half - gap, best.x + half + gap);
     return best;
@@ -96,50 +141,73 @@ export function createRoomNumbers(svg) {
     'font-family':fontFamily, 'font-size':fontSize, 'font-weight':'600',
   }, group);
   const measure = document.createElement('canvas').getContext('2d');
-  let previous, items = [], detail = false;
+  const widths=new Map();
+  const mounted=new Map();
+  let previous, scale=0;
 
   return function render(rooms, project, width, height, focus, obstacles, pixelsPerMetre) {
-    if (previous !== rooms) {
-      previous = rooms;
-      layer.replaceChildren();
-      items = rooms.map(([x,z,number,priority], i) => {
-        const named = priority === 'named';
-        const style = named ? {'font-size':namedFontSize,'font-weight':'700'} : {};
-        const text = element('text', {'class':'room-number','data-room-index':i,...style}, layer);
-        text.textContent = number;
-        measure.font = (named ? '700 '+namedFontSize : '600 '+fontSize) + 'px ' + fontFamily;
-        return {x, z, number:String(number), priority, text, width:Math.ceil(measure.measureText(number).width) + 3};
-      });
-      // Named rooms get first choice of the available space. Keep the original
-      // index on every node, including duplicate numbers at separate positions.
-      items.sort((a,b)=>Number(b.priority === 'named') - Number(a.priority === 'named'));
-    }
-    detail = pixelsPerMetre >= (detail ? hideDetailBelow : showDetailAt);
-    const points = items.map(item => project(item.x, item.z));
-    const rows = makeRows(width, height, [...controlBounds(svg), ...obstacles], points[0]?.y ?? 0);
+    // A little hysteresis prevents repeated insertion during pinch jitter.
+    if(previous!==rooms || Math.abs(scale-pixelsPerMetre)>scale*.025)scale=pixelsPerMetre;
+    previous=rooms;
+    const {ranked,named}=rankRooms(rooms);
+    const limit=labelBudget(rooms.length,named,scale);
+    const focusRoom=focus && ranked.find(item=>item.x===focus.x && item.z===focus.z && item.number===focus.label);
+    const spacing=Math.max(31,83-scale*3.25);
+    const rowAnchor=ranked.length ? project(ranked[0].x,ranked[0].z).y : 0;
+    const rows = makeRows(width,height,[...controlBounds(svg),...obstacles],rowAnchor);
+    const taken=[], visible=new Set();
     const leaders = [], anchors = [];
     const fmt = val => val.toFixed(1);
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i], p = points[i];
-      const selected = focus && focus.label === item.number && focus.x === item.x && focus.z === item.z;
-      const visible = p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height;
-      if (!visible || (!detail && item.priority === 'detail' && !selected)) {
-        item.text.setAttribute('display','none');
-        continue;
+    for (let i=focusRoom?-1:0;i<limit;i++) {
+      const entry=i<0?focusRoom:ranked[i];
+      if(i>=0 && entry===focusRoom)continue;
+      const selected=i<0, important=selected || entry.named;
+      const p=project(entry.x,entry.z);
+      if(!(p.x>=0 && p.x<=width && p.y>=0 && p.y<=height))continue;
+      if(!selected && entry.mate){
+        if(visible.has(entry.mate))continue;
+        const q=project(entry.mate.x,entry.mate.z);
+        if(q.x>=0 && q.x<=width && q.y>=0 && q.y<=height){
+          p.x=(p.x+q.x)/2;
+          p.y=(p.y+q.y)/2;
+        }
       }
-      item.text.removeAttribute('display');
-      if (selected) {
+      if(!selected && taken.some(a=>{
+        const dx=Math.abs(p.x-a.x),dy=Math.abs(p.y-a.y);
+        if(a.number===entry.number && dx<38 && dy<20)return true;
+        if(important)return false;
+        const pad=mounted.has(entry) ? .96 : 1;
+        return dx<spacing*pad && dy<spacing*.53*pad;
+      }))continue;
+      if(!widths.has(entry)){
+        measure.font=(entry.named?'700 '+namedFontSize:'600 '+fontSize)+'px '+fontFamily;
+        widths.set(entry,Math.ceil(measure.measureText(entry.number).width)+3);
+      }
+      const slot=place(rows,p,widths.get(entry),width,height,important);
+      if(!slot)continue;
+      taken.push({x:p.x,y:p.y,number:entry.number});
+      visible.add(entry);
+      let item=mounted.get(entry);
+      if(!item){
+        const style=entry.named?{'font-size':namedFontSize,'font-weight':'700','data-named':'true'}:{};
+        const text=element('text',{'class':'room-number','data-room-index':entry.index,...style},layer);
+        text.textContent=entry.number;
+        item={text,width:widths.get(entry)};
+        mounted.set(entry,item);
+      }
+      if (selected && !item.selected) {
         item.text.setAttribute('fill','#006646');
         item.text.setAttribute('stroke-width','4');
         item.text.setAttribute('text-decoration','underline');
-      } else {
+      } else if(!selected && item.selected) {
         item.text.removeAttribute('fill');
         item.text.removeAttribute('stroke-width');
         item.text.removeAttribute('text-decoration');
       }
-      const slot = place(rows, p, item.width, width, height);
-      item.text.setAttribute('x',fmt(slot.x));
-      item.text.setAttribute('y',fmt(slot.y));
+      item.selected=!!selected;
+      const sx=fmt(slot.x),sy=fmt(slot.y);
+      if(item.sx!==sx)item.text.setAttribute('x',item.sx=sx);
+      if(item.sy!==sy)item.text.setAttribute('y',item.sy=sy);
       const dx = p.x - slot.x, dy = p.y - slot.y;
       // Stop at the edge of the label, so the line never runs through the digits.
       const boundary = Math.max(Math.abs(dx) / (item.width / 2 + 1), Math.abs(dy) / 6.3);
@@ -148,7 +216,13 @@ export function createRoomNumbers(svg) {
         anchors.push('M'+fmt(p.x)+' '+fmt(p.y)+'h.01');
       }
     }
-    stems.setAttribute('d',leaders.join(''));
-    dots.setAttribute('d',anchors.join(''));
+    for(const [entry,item] of mounted){
+      if(visible.has(entry))continue;
+      item.text.remove();
+      mounted.delete(entry);
+    }
+    const lines=leaders.join(''),points=anchors.join('');
+    if(stems.getAttribute('d')!==lines)stems.setAttribute('d',lines);
+    if(dots.getAttribute('d')!==points)dots.setAttribute('d',points);
   };
 }

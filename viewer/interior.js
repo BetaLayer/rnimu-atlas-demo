@@ -51,7 +51,7 @@ export function lookAround(canvas,{enabled,pose,apply,render}){
 
 // A single, local soft light, aimed from the glazing towards the desks.
 // It exists only for inspection and contributes no camera or survey data.
-export function indoorLighting(scene,model,areas){
+export function indoorLighting(scene,model,areas,compact=false){
   const boxes=new Map();
   for(const area of areas){
     const box=new THREE.Box3();
@@ -63,7 +63,7 @@ export function indoorLighting(scene,model,areas){
   }
   if(!boxes.size)return ()=>{};
   const light=new THREE.SpotLight(0xfff6e8,16,8,1.28,.56,1.9);
-  light.castShadow=true;
+  light.castShadow=!compact;
   const side=innerWidth<600?512:1024;
   light.shadow.mapSize.set(side,side);
   light.shadow.bias=-.0002;

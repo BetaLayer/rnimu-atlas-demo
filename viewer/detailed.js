@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
-import {BuildingSection, isLevel, transitionTime} from './section.js';
+import {BuildingSection, isLevel, transitionTime, paint, solid} from './section.js';
+import {compactDevice, pixelRatio, releaseRenderer} from './device.js';
+import {compactModel} from './mobile-glb.js';
+import {makePlanFallback} from './plan-fallback.js';
 import {finish, lightScene} from './finishes.js';
 import {createRoomNumbers} from './room-numbers.js';
 import {indoorLighting, lookAround, doorwayPath} from './interior.js';
@@ -15,7 +18,12 @@ const buttons = [...document.querySelectorAll('[data-section]')];
 const v = (x,y,z)=>new THREE.Vector3(x,y,z);
 const lerp=THREE.MathUtils.lerp;
 const ease=t=>t*t*(3-2*t);
-const binary=id=>Uint8Array.from(atob($(id).textContent),c=>c.charCodeAt(0));
+function binary(id){
+  const raw=atob($(id).textContent),bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  return bytes;
+}
+const notify=data=>{if(window.parent!==window)parent.postMessage(data,'*');};
 
 async function incoming() {
   if($('local-model')){
@@ -24,7 +32,7 @@ async function incoming() {
   }
   return new Promise(resolve=>{
     function receive(event){
-      if(event.source!==parent || !(event.data?.campusModel instanceof ArrayBuffer)) return;
+      if(event.source!==parent || !(event.data?.campusModel instanceof ArrayBuffer || event.data?.basic===true)) return;
       window.removeEventListener('message',receive);
       resolve(event.data);
     }
@@ -32,7 +40,7 @@ async function incoming() {
   });
 }
 
-function prepare(root,section) {
+function prepare(root,section,compact) {
   const buffers=new Map(), singles=[], materials=new Map();
   const context=new Set(['Library','Library_DNA','Tower','Landscape','Plaza']);
   const hitTargets=[];
@@ -41,6 +49,11 @@ function prepare(root,section) {
     const main=!context.has(category.name);
     category.traverse(mesh=>{
       if(!mesh.isMesh) return;
+      if(compact){
+        if(main)section.clip(mesh);
+        hitTargets.push(mesh);
+        return;
+      }
       const keyFor=m=>m.uuid+':'+main+':'+(mesh.userData.draftKey||'');
       function choose(m) {
         const key=keyFor(m);
@@ -96,34 +109,97 @@ function prepare(root,section) {
   return hitTargets;
 }
 
+function publicBuilding(data){
+  const root=new THREE.Group();
+  for(const src of data.levels.outside.groups){
+    const material=solid('#ffffff');material.vertexColors=true;
+    const part=new THREE.Mesh(paint(src,data),material);
+    part.name=src.kind==='architecture'?'Teaching':'Landscape';
+    root.add(part);
+  }
+  return root;
+}
+
+function focusedRoom(data,id){
+  const index=data.pose?.roomIndex;
+  const room=Number.isInteger(index) && data.levels[id]?.rooms?.[index];
+  return room?{x:room[0],z:room[1],label:String(room[2])}:null;
+}
+
+function showPlan(data,id){
+  const host=$('light-plan');
+  host.hidden=false;
+  canvas.hidden=true;
+  $('labels').style.display='none';
+  document.querySelector('.views').hidden=true;
+  document.querySelector('header').hidden=false;
+  const plan=makePlanFallback(host,data,{level:id,lastFloor:id==='outside'?'4':id,pose:data.pose,focus:focusedRoom(data,id)});
+  plan.setCoverage(false);
+  function choose(level){
+    if(!isLevel(level))return;
+    plan.setLevel(level);
+    for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.section===level));
+  }
+  choose(id);
+  for(const button of buttons)button.addEventListener('click',()=>choose(button.dataset.section));
+  document.addEventListener('campus-level',e=>choose(e.detail));
+  message.hidden=true;
+  notify('campus-scene-rendered');
+}
+
+let dispose=()=>{};
+let failed=false;
+function fail(reason){
+  if(failed)return;
+  failed=true;
+  dispose();
+  message.textContent=reason==='webgl'||reason==='lost'?'Для этой модели нужен WebGL 2.':'Не удалось прочитать модель.';
+  message.hidden=false;
+  notify({type:'campus-scene-error',reason});
+}
+window.addEventListener('pagehide',()=>{failed=true;dispose();},{once:true});
+canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();fail('lost');});
+
 async function start() {
-  const {campusModel,campusPlan:data,campusLevel,campusFocus} = await incoming();
+  const payload=await incoming();
+  const {campusPlan:data,campusLevel,campusFocus,basic=false,planOnly=false} = payload;
   if(!data?.levels || !isLevel(campusLevel))throw Error('Missing floor registration');
-  const model = (await new GLTFLoader().parseAsync(campusModel,'')).scene;
+  if(planOnly && basic)return showPlan(data,campusLevel);
+  const compact=!!payload.compact || compactDevice() || basic;
+  let renderer;
+  try{
+    renderer=new THREE.WebGLRenderer({canvas,antialias:!compact,powerPreference:compact?'low-power':'high-performance'});
+  }catch{return fail('webgl');}
+  const scene=new THREE.Scene();
+  dispose=()=>releaseRenderer(renderer,scene);
+  const model=basic?publicBuilding(data):compact?
+    await compactModel(payload.campusModel,renderer.capabilities.maxTextureSize):
+    (await new GLTFLoader().parseAsync(payload.campusModel,'')).scene;
+  payload.campusModel=null;
+  if(failed)return;
   model.updateMatrixWorld(true);
   const nativeWalls = !!model.getObjectByName('partitions');
   const portal=inspectPortal(model);
 
-  const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,1.65));
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure=1.07;
-  const scene=new THREE.Scene();
   scene.background=new THREE.Color(0xe8eee6);
   const building = new THREE.Group();
   scene.add(building);
   building.add(model);
-  const section=new BuildingSection(renderer,building,data,{nativeWalls,shadows:true});
+  const section=new BuildingSection(renderer,building,data,{nativeWalls,landmark:basic,shadows:!compact});
   for(const layer of section.floors.values()){
     finish(layer.floor.material,'floor');
     finish(layer.partition.material[0],'wall');
   }
   const studies=inspectSketches(model,data);
-  const lighting=indoorLighting(scene,model,studies);
-  const targets=prepare(model,section);
+  const lighting=indoorLighting(scene,model,studies,compact);
+  const targets=prepare(model,section,compact);
   linkPortal(portal,section);
-  lightScene(scene,renderer);
+  lightScene(scene,renderer,compact);
+  canvas.dataset.quality=compact?'compact':'full';
+  canvas.dataset.source=basic?'plan':'scene';
   const camera=new THREE.PerspectiveCamera(49,1,.04,2200);
   const orbit=new OrbitControls(camera,canvas);
   orbit.maxPolarAngle=Math.PI*.495;
@@ -134,30 +210,66 @@ async function start() {
   orbit.zoomToCursor=true;
   const labels=$('labels');
   const numbers=createRoomNumbers(labels);
+  const focus=focusedRoom(data,campusLevel);
+  const frustum=new THREE.Frustum(),projection=new THREE.Matrix4();
   let current=campusLevel, last=current==='outside'?'4':current;
   let atDoor=false, inside=false, overhead=true, motion=0, frame=0, width=0, height=0;
-  let skip=false;
+  let skip=false,repaint=0,painted=false;
   const drafts=sketches(studies,data,targets,{
     visit:showDraft, overview:a=>changeSection(a.level,true), focus:focusRoom,
     redraw:()=>{renderer.shadowMap.needsUpdate=true;render();}
   });
 
   function resize(){
-    width=Math.max(1,canvas.clientWidth);
-    height=Math.max(1,canvas.clientHeight);
-    renderer.setSize(width,height,false);
+    const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight);
+    if(width===w && height===h)return;
+    width=w;height=h;
+    renderer.setDrawingBufferSize(width,height,pixelRatio(width,height,compact,1.65));
     camera.aspect=width/height;
     camera.updateProjectionMatrix();
     labels.setAttribute('viewBox','0 0 '+width+' '+height);
     render();
   }
   function render(){
-    if(skip||!width) return;
+    if(skip||!width||failed||document.hidden||repaint)return;
+    repaint=requestAnimationFrame(()=>{
+      repaint=0;
+      if(failed||document.hidden)return;
+      try{
+        draw();
+        if(!painted){
+          painted=true;
+          message.hidden=true;
+          requestAnimationFrame(()=>{if(!failed)notify('campus-scene-rendered');});
+        }
+      }catch{fail('webgl');}
+    });
+  }
+  function draw(){
     // Eye-level near plane for the doorway, greater depth precision at
     // campus scale to keep a 2 cm paving joint visible without Z fighting.
     const near=THREE.MathUtils.clamp((camera.position.y-32)*.035,.04,4);
-    if(camera.near!==near){camera.near=near;camera.updateProjectionMatrix();}
+    const far=compact && drafts.active && !motion?80:2200;
+    if(camera.near!==near||camera.far!==far){camera.near=near;camera.far=far;camera.updateProjectionMatrix();}
     camera.updateMatrixWorld();
+    if(compact && !basic){
+      frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+      for(const mesh of targets){
+        const info=mesh.userData;
+        if(info.draftKey)continue; // User controls their visibility.
+        const clipped=info.sectioned && info.minY>section.height+Math.abs(section.slope)*40+.02;
+        const behindSlab=(overhead || drafts.active) && !section.frame && !motion && info.floor &&
+          mesh.parent?.name==='partitions' && info.floor!==current;
+        const ball=mesh.geometry.boundingSphere;
+        const distant=info.range && ball && camera.position.distanceTo(ball.center)>info.range+ball.radius;
+        // Compact batches are in absolute metres. A sphere around a wing
+        // many times longer than it is wide still intersects a room view.
+        // The moving door is local to its hinge, so leave it to Three.
+        const box=mesh.geometry.boundingBox;
+        const offscreen=!info.movable && box && !frustum.intersectsBox(box);
+        mesh.visible=!(clipped||behindSlab||distant||offscreen);
+      }
+    }
     renderer.render(scene,camera);
     const layer=section.floors.get(current);
     const show=overhead && layer && !motion && !section.frame && orbit.getPolarAngle()<1.25;
@@ -173,7 +285,7 @@ async function start() {
     drafts.position(current,project,show,width,height);
     const pixels=height / (2*orbit.getDistance()*Math.tan(camera.fov*Math.PI/360));
     const avoid=[...document.querySelectorAll('nav,.views,#draft-controls button:not([hidden]),#draft-panel:not([hidden]),#draft-pin:not([hidden])')].map(e=>e.getBoundingClientRect());
-    numbers(data.levels[current].rooms,project,width,height,null,avoid,pixels);
+    numbers(data.levels[current].rooms,project,width,height,current===campusLevel?focus:null,avoid,pixels);
   }
   function changePose({eye,target,fov}) {
     skip=true;
@@ -242,7 +354,7 @@ async function start() {
     const to=destination.eye.clone().sub(destination.target);
     const a=dir.length(), b=to.length();
     const rot=new THREE.Quaternion().setFromUnitVectors(dir.normalize(),to.normalize());
-    const progress=transitionTime(duration,arrival==='draft'?20:descend?10:6);
+    const progress=transitionTime(duration,compact?6:arrival==='draft'?20:descend?10:6);
     const animate=now=>{
       if(ticket!==frame) return;
       const t=progress(now);
@@ -465,14 +577,18 @@ async function start() {
     if(!layer&&hit?.object.userData.sectioned&&hit.point.y>.35)changeSection(last);
     else if(layer&&(!hit||!hit.object.userData.sectioned))changeSection('outside');
   });
-  new ResizeObserver(resize).observe(canvas);
+  const observer=new ResizeObserver(resize);
+  observer.observe(canvas);
+  document.addEventListener('visibilitychange',render);
+  dispose=()=>{
+    cancelAnimationFrame(repaint);
+    cancelAnimationFrame(motion);
+    cancelAnimationFrame(section.frame);
+    observer.disconnect();
+    orbit.dispose();
+    releaseRenderer(renderer,scene);
+  };
   render();
-  message.hidden=true;
-  if(window.parent!==window)parent.postMessage('campus-scene-rendered','*');
 }
 
-start().catch(e=>{
-  message.textContent='Не удалось открыть 3D-модель. Проверьте поддержку WebGL 2.';
-  message.hidden=false;
-  console.error(e);
-});
+start().catch(e=>fail(e?.reason||'data'));

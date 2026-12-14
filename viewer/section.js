@@ -20,37 +20,50 @@ export function transitionTime(duration, steps=6) {
   };
 }
 
-export function detailPlan(data,pose=null) {
+export function detailPlan(data,pose=null,publicModel=false) {
   // The frame receives only registered public geometry and the current pose.
   // No credentials, photos, upload/pick state or unrelated campus JSON.
   const levels={};
   for(const id of FLOOR_IDS) {
     const {y,groups,rooms}=data.levels[id];
-    levels[id]={y,rooms,groups:groups.filter(g=>g.kind!=='landmark')};
+    levels[id]={y,rooms,groups:publicModel?groups:groups.filter(g=>g.kind!=='landmark')};
+    if(publicModel)levels[id].terrain=data.levels[id].terrain;
+  }
+  if(publicModel) {
+    const {groups,terrain,y,rooms}=data.levels.outside;
+    levels.outside={groups,terrain,y,rooms};
+    return {levels,step:data.step,pose,palette:data.palette};
   }
   return {levels,step:data.step,pose};
 }
 
 export function geometry(src, step) {
-  const pos = Float32Array.from(src.p, x => x * step);
+  const pos = new Float32Array(src.p.length);
+  for(let i=0;i<pos.length;i++)pos[i]=src.p[i]*step;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setIndex(src.i);
+  g.setIndex(ArrayBuffer.isView(src.i)?new THREE.BufferAttribute(src.i,1):src.i);
   g.computeVertexNormals();
   g.computeBoundingSphere();
   return g;
 }
 
 export function paint(source, data) {
-  const indexed = geometry(source, data.step);
-  const g = indexed.toNonIndexed();
-  indexed.dispose();
+  // One pass. The original indexed normals were being discarded after expansion.
+  const g = new THREE.BufferGeometry();
+  const pos = new Float32Array(source.i.length*3);
+  for(let i=0;i<source.i.length;i++){
+    const at=source.i[i]*3;
+    for(let k=0;k<3;k++)pos[3*i+k]=source.p[at+k]*data.step;
+  }
+  g.setAttribute('position',new THREE.BufferAttribute(pos,3));
   const palette = data.palette.map(hex => new THREE.Color(hex).lerp(new THREE.Color('#c6bcaa'), .20));
-  const rgb = new Float32Array(g.attributes.position.count * 3);
+  const rgb = new Uint8Array(g.attributes.position.count * 3);
+  palette.forEach(c=>c.multiplyScalar(255));
   source.c.forEach((c, i) => {
     for (let k=0; k<3; k++) palette[c].toArray(rgb, 9*i + k*3);
   });
-  g.setAttribute('color', new THREE.BufferAttribute(rgb, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(rgb, 3,true));
   g.computeVertexNormals();
   return g;
 }

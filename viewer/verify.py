@@ -42,7 +42,7 @@ def check(browser, root, glb, fallback):
             scenes.append(VERSION)
             route.fulfill(path=glb,content_type='model/gltf-binary')
         elif path == '/api/model':
-            route.fulfill(json={'level':parse_qs(url.query)['level'][0],'version':VERSION,
+            route.fulfill(json={'level':parse_qs(url.query).get('level',[None])[0],'version':VERSION,
                 'status':'baseline','voxels':[]})
         elif path.startswith('/api/'):
             route.fulfill(json={})
@@ -56,9 +56,22 @@ def check(browser, root, glb, fallback):
     page.wait_for_function('window.campusMap')
     assert page.evaluate('!!campusMap.fallback')==fallback
     page.locator('#open-campus-scene').click()
-    assert page.evaluate('window.asked && !document.querySelector("#campus-scene").open')
+    # Guests may inspect the existing public plan in the sandbox. Access to
+    # the private GLB and the sketches still requires a separate member grant.
+    iframe=page.locator('#campus-scene-host iframe')
+    expect(iframe).to_have_attribute('data-rendered','base',timeout=20000)
+    assert not page.evaluate('!!window.asked')
+    if not fallback:
+        page.locator('#scene-action').click()
+        assert page.evaluate('window.asked')
+    else:
+        expect(page.frame_locator('#campus-scene-host iframe').locator('#light-plan')).to_be_visible()
+    page.locator('#close-campus-scene').click()
+    expect(iframe).to_have_count(0)
     assert not scenes
-    assert page.locator('.room-number').count()>30
+    labels=page.locator('#map-canvas-container .room-number')
+    assert 0<labels.count()<80
+    assert labels.count()==page.locator('#map-canvas-container .room-number:visible').count()
     page.evaluate("campusMap.focus(60,31,'');campusMap.zoom(1.09)")
     if fallback:
         def transform():

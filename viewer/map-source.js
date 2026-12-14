@@ -1,6 +1,8 @@
 import { BuildingSection, isLevel, paint, solid, detailPlan } from './section.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { gunzipSync } from 'three/addons/libs/fflate.module.js';
+import { compactDevice, pixelRatio, releaseRenderer } from './device.js';
 import payload from './geometry-payload.json';
 import { readLayer, markLayer } from './model-layer.js';
 import { makePlanFallback } from './plan-fallback.js';
@@ -78,22 +80,23 @@ function polygonShape(poly) {
   return shape;
 }
 class Atlas {
-  constructor(host,data,canvas,context){
+  constructor(host,data,canvas,context,compact=false,initial={}){
     this.host=host;this.data=data;this.level='4';this.mode='3d';this.cover=true;this.step=null;
     this.entities=[];this.scene=new THREE.Scene();this.grids=new Map();this.lastFloor='4';
-    this.renderer=new THREE.WebGLRenderer({canvas,context,alpha:true,antialias:true,powerPreference:'low-power'});
-    this.renderer.setPixelRatio(Math.min(2,window.devicePixelRatio||1));
-    this.renderer.setClearColor('#edf1e9',0); this.renderer.shadowMap.enabled=true;this.renderer.shadowMap.autoUpdate=false;this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+    this.compact=compact;
+    if(initial.level){this.level=initial.level;this.lastFloor=initial.lastFloor;}
+    this.renderer=new THREE.WebGLRenderer({canvas,context,alpha:true,antialias:!compact,powerPreference:'low-power'});
+    this.renderer.setClearColor('#edf1e9',0); this.renderer.shadowMap.enabled=!compact;this.renderer.shadowMap.autoUpdate=false;this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
     this.canvas=this.renderer.domElement;this.canvas.setAttribute('aria-label','Интерактивная карта РНИМУ');this.canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none';
     host.append(this.canvas);this.overlay=sv('svg',{'aria-hidden':'true',style:'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden'},host);
     this.drawRoomNumbers = createRoomNumbers(this.overlay);
     this.notes = sv('g',{},this.overlay);
     this.scene.add(new THREE.HemisphereLight('#fff8ec','#c3b8ab',1.65));
-    this.sun=new THREE.DirectionalLight('#fffdf0',2.04);this.sun.castShadow=true;const res=host.clientWidth<620?1024:2048;this.sun.shadow.mapSize.set(res,res);
+    this.sun=new THREE.DirectionalLight('#fffdf0',2.04);this.sun.castShadow=!compact;const res=host.clientWidth<620?1024:2048;this.sun.shadow.mapSize.set(res,res);
     Object.assign(this.sun.shadow.camera,{left:-220,right:220,top:185,bottom:-185,near:1,far:600});this.sun.shadow.camera.updateProjectionMatrix();
     this.sun.shadow.normalBias=.045;this.sun.shadow.bias=-.000125;this.scene.add(this.sun,this.sun.target);
     this.shadow=new THREE.Mesh(new THREE.PlaneGeometry(1100,800),new THREE.ShadowMaterial({color:'#5a6554',opacity:.22,transparent:true,depthWrite:false}));
-    this.shadow.rotation.x=-Math.PI/2;this.shadow.receiveShadow=true;this.scene.add(this.shadow);
+    this.shadow.rotation.x=-Math.PI/2;this.shadow.receiveShadow=true;if(!compact)this.scene.add(this.shadow);
     this.camera=new THREE.OrthographicCamera(-1,1,1,-1,0.1,1600);
     this.controls=new OrbitControls(this.camera,this.canvas);this.controls.enableDamping=false;this.controls.enablePan=true;
     this.controls.mouseButtons={LEFT:THREE.MOUSE.PAN,MIDDLE:THREE.MOUSE.DOLLY,RIGHT:THREE.MOUSE.ROTATE};
@@ -108,7 +111,23 @@ class Atlas {
     this.canvas.addEventListener('pointercancel',()=>press=null);
     this.canvas.addEventListener('pointerup',e=>{if(press&&!press.moved&&e.isPrimary&&e.button===0)this.pick(e);press=null;});
     this.resizeObserver=new ResizeObserver(()=>this.resize());this.resizeObserver.observe(host);
-    this.buildCampus();this.resize(true);this.home();
+    this.buildCampus();this.resize(true);
+    if(initial.pose){
+      this.focusLabel=initial.focus;
+      this.camera.zoom=THREE.MathUtils.clamp((this.camera.top-this.camera.bottom)/initial.pose.span,.1,18);
+      this.camera.updateProjectionMatrix();
+      this.orient(initial.pose.target[0],initial.pose.target[2]);
+    }else this.home();
+  }
+  dispose(){
+    this.suspend=true;
+    cancelAnimationFrame(this.repaint);
+    cancelAnimationFrame(this.section.frame);
+    this.resizeObserver.disconnect();
+    this.controls.dispose();
+    for(const grid of this.grids.values())grid.evidenceGrid.value?.dispose();
+    releaseRenderer(this.renderer,this.scene);
+    this.canvas.remove();this.overlay.remove();
   }
   buildCampus(){
     this.model=new THREE.Group();
@@ -120,7 +139,7 @@ class Atlas {
     const grid=this.grids.get('outside');
     const graded=id=>surveyFloor(floorMaterial(),this.grids.get(id));
     this.section=new BuildingSection(this.renderer,this.model,this.data,{
-      materialForFloor:graded, landmark:true, shadows:true
+      materialForFloor:graded, landmark:true, shadows:!this.compact
     });
     this.site=new THREE.Group();
     this.site.name='Кампус';
@@ -174,7 +193,9 @@ class Atlas {
   }
   resize(initial=false){
     const w=this.host.clientWidth,h=this.host.clientHeight;if(w<2||h<2)return;
-    const oldW=this.w;this.w=w;this.h=h;this.renderer.setSize(w,h,false);
+    if(this.w===w && this.h===h)return;
+    const oldW=this.w;this.w=w;this.h=h;
+    this.renderer.setDrawingBufferSize(w,h,pixelRatio(w,h,this.compact));
     const aspect=w/h;
     const span=w<620?Math.min(199,109/aspect):Math.max(148,Math.min(199,249/aspect));
     this.camera.top=span/2;this.camera.bottom=-span/2;this.camera.left=-span*aspect/2;this.camera.right=span*aspect/2;
@@ -224,12 +245,12 @@ class Atlas {
       this.draw();
     },this.mode==='3d');
   }
-  detailPlan(){
+  detailPlan(publicModel=false){
     return detailPlan(this.data,{
       target:this.controls.target.toArray(),
       direction:this.camera.position.clone().sub(this.controls.target).normalize().toArray(),
       span:(this.camera.top-this.camera.bottom)/this.camera.zoom
-    });
+    },publicModel);
   }
   requestLevel(id){
     if(!this.step && !this.rec && isLevel(id))
@@ -378,14 +399,21 @@ class Atlas {
     }
   }
   draw(){
-    if(this.suspend||!this.w||!this.model)return;
-    this.camera.updateMatrixWorld();
+    if(this.suspend||this.paused||!this.w||!this.model)return;
     // Coverage, camera and the model API can all invalidate the same frame.
     // Upload the matrices once after those synchronous changes have settled.
     if(!this.repaint) this.repaint=requestAnimationFrame(()=>{
       this.repaint=0;
+      if(this.suspend||this.paused||document.hidden)return;
       this.renderer.render(this.scene,this.camera);
+      if(this.compact)this.annotations();
     });
+    if(!this.compact){
+      this.camera.updateMatrixWorld();
+      this.annotations();
+    }
+  }
+  annotations(){
     this.notes.replaceChildren();
     const moving=Boolean(this.section.frame);
     this.overlay.style.opacity=moving?'0':'1';
@@ -437,26 +465,110 @@ class Atlas {
     if(b)this.pin(b,'target');if(a)this.pin(a,'camera');
   }
 }
-async function init(){
- const host=document.getElementById('map-canvas-container');if(!host)return;
- const zipped=Uint8Array.from(atob(payload),c=>c.charCodeAt(0));
- const packed=new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'));
- const data=await new Response(packed).json();
- const fallback=()=>{
-   host.replaceChildren();
-   const view=makePlanFallback(host,data);
-   view.fallback=true;
-   window.campusMap=view;
-   document.dispatchEvent(new CustomEvent('campus-fallback'));
- };
- const canvas=document.createElement('canvas');
- let context;
- try{context=canvas.getContext('webgl2',{alpha:true,antialias:true,powerPreference:'low-power'});}
- catch{/* Browsers may deny WebGL at the device or document level. */}
- if(context){
-   try{window.campusMap=new Atlas(host,data,canvas,context);}
-   catch(error){console.warn('WebGL map:',error.message);fallback();}
- }else fallback();
- document.dispatchEvent(new CustomEvent('campus-ready'));
+// On a phone the SVG plan owns no GL context. Release the 3D map before a
+// second renderer is created. Carry only the public camera and the current
+// annotation state across a swap; never send that state to the viewer.
+function mount(host,data){
+  const compact=compactDevice();
+  let view,blocked=false,resume3d=false;
+  const keep=new Map();
+  function make(want3d){
+    const old=view, initial=old?{
+      level:old.level,lastFloor:old.lastFloor,pose:old.detailPlan().pose,focus:old.focusLabel
+    }:{};
+    old?.dispose();
+    view=null;
+    host.replaceChildren();
+    delete host.dataset.transition;
+    markLayer(host,null);
+    if(want3d && !blocked){
+      const canvas=document.createElement('canvas');
+      let gl;
+      try{
+        gl=canvas.getContext('webgl2',{alpha:true,antialias:!compact,powerPreference:'low-power'});
+        if(!gl)throw Error('WebGL 2');
+        view=new Atlas(host,data,canvas,gl,compact,initial);
+        canvas.addEventListener('webglcontextlost',event=>{
+          if(view?.canvas!==canvas)return;
+          event.preventDefault();
+          blocked=true;
+          make(false);
+        },{once:true});
+      }catch{
+        blocked=true;
+        gl?.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    }
+    if(!view)view=makePlanFallback(host,data,initial);
+    const current=view;
+    current.compact=compact;
+    current.fallback=blocked;
+    current.supports3D=!blocked;
+    host.dataset.renderer=current.canvas?'3d':'plan';
+    for(const name of ['setSelection','setStep','setRecommendation','setCoverage','setEvidence','setReconstruction']){
+      const original=current[name].bind(current);
+      current[name]=(...args)=>{
+        keep.set(name,args);
+        return original(...args);
+      };
+      if(keep.has(name))original(...keep.get(name));
+    }
+    const change=current.setLevel.bind(current);
+    current.setLevel=id=>{
+      if(id!==current.level&&isLevel(id)){
+        for(const name of ['setSelection','setRecommendation','setEvidence','setReconstruction'])keep.delete(name);
+      }
+      change(id);
+    };
+    const mode=current.setMode.bind(current);
+    current.setMode=value=>{
+      if(value===current.mode)return;
+      if(value==='3d' && !current.canvas && !blocked)make(true);
+      else if(value==='plan' && compact && current.canvas)make(false);
+      else mode(value);
+    };
+    current.pauseForScene=()=>{
+      if(compact && current.canvas){
+        resume3d=true;
+        make(false);
+      }else if(current.canvas)current.paused=true;
+    };
+    current.resumeFromScene=(allow3d=true)=>{
+      if(resume3d){
+        resume3d=false;
+        if(allow3d && !blocked && !document.hidden)make(true);
+      }else if(current.canvas){
+        current.paused=false;
+        current.draw();
+      }
+    };
+    window.campusMap=current;
+    if(old)document.dispatchEvent(new CustomEvent('campus-mode',{detail:current.mode}));
+    if(blocked)document.dispatchEvent(new CustomEvent('campus-fallback'));
+  }
+  make(!compact);
 }
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>init().catch(console.error),{once:true});else init().catch(console.error);
+
+async function init(){
+  const host=document.getElementById('map-canvas-container');if(!host)return;
+  // Uint8Array.from(string, callback) allocates an intermediate array of
+  // characters on several Android WebViews. Keep the decode linear instead.
+  const raw=atob(payload), zipped=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)zipped[i]=raw.charCodeAt(i);
+  const data=typeof DecompressionStream==='function'
+    ? await new Response(new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+    : JSON.parse(new TextDecoder().decode(gunzipSync(zipped)));
+  // Lists of integer coordinates otherwise become arrays of boxed Numbers
+  // on structured clone into the sandbox. Keep indices at the required width.
+  for(const entry of Object.values(data.levels)){
+    for(const g of entry.groups){
+      g.p=new Int32Array(g.p);
+      g.i=g.p.length/3<=65535?new Uint16Array(g.i):new Uint32Array(g.i);
+      if(g.c)g.c=new Uint16Array(g.c);
+    }
+  }
+  mount(host,data);
+  document.dispatchEvent(new CustomEvent('campus-ready'));
+}
+function boot(){init().catch(()=>document.dispatchEvent(new CustomEvent('campus-map-error')));}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();

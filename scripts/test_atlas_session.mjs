@@ -53,8 +53,57 @@ async function browser({origin = first, href = pages, store = storage(), reply, 
   };
   runInNewContext(client, context);
   await window.AtlasSession.ready;
-  return {session: window.AtlasSession, requests, url, status, store};
+  return {session: window.AtlasSession, requests, url, status, store, window};
 }
+
+test('opening a standalone model keeps launch data, sessions and arbitrary parameters inside Telegram', async () => {
+  const b = await browser({href: pages + '?redirect=' + second + '#tgWebAppData=signed-fixture&tgWebAppVersion=9.0',
+    reply: () => Response.json(grant)});
+  const links = [];
+  b.window.TelegramWebviewProxy = {postEvent(event, serialized) {
+    assert.equal(event, 'web_app_open_link');
+    links.push(JSON.parse(serialized));
+  }};
+  assert.equal(b.session.canUseMiniApp(), true);
+  b.session.openBrowser('model');
+  await b.session.signIn('model');
+  assert.equal(b.session.isSignedIn(), true);
+  b.session.openBrowser('photos');
+  b.session.openBrowser(second);
+  assert.deepEqual(links, [{url: pages + '?view=model'}, {url: pages + '?view=photos'}, {url: pages + '?view=model'}]);
+  assert.equal(b.requests.length, 2);
+});
+
+test('closing the scene while Telegram signs in cannot navigate or store a late grant', async () => {
+  const controller = new AbortController();
+  const b = await browser({href: pages + '#tgWebAppData=fixture', reply: (_url, {signal}) => {
+    controller.abort();
+    assert.equal(signal.aborted, true);
+    return Response.json(grant);
+  }});
+  await b.session.signIn('model', {signal: controller.signal});
+  assert.equal(b.session.isSignedIn(), false);
+  assert.equal(b.session.consumeIntent(), '');
+  assert.equal(b.requests.length, 2);
+  await b.session.signIn('model', {signal: controller.signal});
+  assert.equal(b.requests.length, 2);
+});
+
+test('Telegram viewport swipe handling is scoped to the viewer and preserves previous settings', async () => {
+  const b = await browser({href: pages + '#tgWebAppVersion=9.0'});
+  const calls = [];
+  b.window.TelegramWebviewProxy = {postEvent(event, serialized) {
+    assert.equal(event, 'web_app_setup_swipe_behavior');
+    calls.push(JSON.parse(serialized));
+  }};
+  const restore = b.session.holdModelGestures();
+  assert.deepEqual(calls, [{allow_vertical_swipe: false}]);
+  restore();
+  assert.deepEqual(calls, [{allow_vertical_swipe: false}, {allow_vertical_swipe: true}]);
+  b.window.Telegram = {WebApp: {isVerticalSwipesEnabled: false}};
+  assert.equal(b.session.holdModelGestures(), undefined);
+  assert.equal(calls.length, 2);
+});
 
 test('only canonical owner-published HTTPS origin may receive API requests or signed launch data', async () => {
   for (const origin of [null, 'https://chatgpt.site', 'https://example.chatgpt.site', 'https://chatgpt.com',

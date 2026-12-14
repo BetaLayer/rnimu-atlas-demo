@@ -36,7 +36,7 @@ function partitionPath(group,step) {
   }
   return pieces.join('');
 }
-export function makePlanFallback(host,data) {
+export function makePlanFallback(host,data,initial={}) {
   host.replaceChildren();
   const svg=node('svg',{'aria-label':'Интерактивный план РНИМУ',role:'img',style:'width:100%;height:100%;display:block;touch-action:none;user-select:none'},host);
   const defs=node('defs',{},svg);
@@ -51,12 +51,12 @@ export function makePlanFallback(host,data) {
     node('path',{d:ringPath(p.outline)+(p.holes||[]).map(ringPath).join(''),
       fill,'fill-rule':'evenodd',stroke:'#9ba593','stroke-width':.25},context);
   }
-  let lastFloor='4';
+  let lastFloor=initial.lastFloor||'4';
   const geo=node('g',{},svg);
   const drawRoomNumbers=createRoomNumbers(svg);
   const labels=node('g',{'pointer-events':'none'},svg);
   const cache=new Map(), pointers=new Map();
-  let level='4', cx=108, cz=40, scale=1, w=1, h=1, cover=true, stage=null;
+  let level=initial.level||'4', cx=108, cz=40, scale=1, w=1, h=1, cover=true, stage=null;
   let eye=null,aim=null,rec=null,focused=null,press=null,gesture=null,evidence;
 
   function dataHere(){return data.levels[level];}
@@ -102,6 +102,10 @@ export function makePlanFallback(host,data) {
       node('path',{d:'M0 1C-3 -4 -13 -13 -13 -22a13 13 0 1 1 26 0c0 9-10 18-13 23Z',fill:'#175943',stroke:'#fffdf6','stroke-width':2},pin);
       node('path',{d:'M-6 -24h2l1-2h6l1 2h2v7H-6z M2.5 -20.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',fill:'none',stroke:'white','stroke-width':1.3},pin);
     }
+  }
+  let pending=0;
+  function panFrame(){
+    if(!pending)pending=requestAnimationFrame(()=>{pending=0;redraw();});
   }
   function redraw(){
     geo.setAttribute('transform','translate('+w/2+' '+h/2+') scale('+scale+') translate('+(-cx)+' '+(-cz)+')');
@@ -187,11 +191,12 @@ export function makePlanFallback(host,data) {
     redraw();
   }
   function resize(){const was=w===1;w=Math.max(1,host.clientWidth);h=Math.max(1,host.clientHeight);svg.setAttribute('viewBox','0 0 '+w+' '+h);if(was)home();else redraw();}
-  function zoom(factor,at=[w/2,h/2]){
+  function zoom(factor,at=[w/2,h/2],gesture=false){
     if(!Number.isFinite(factor)||factor<=0)return;
     const before=fromScreen(...at);
     scale=Math.max(baseScale()*.45,Math.min(baseScale()*18,scale*factor));
-    const after=fromScreen(...at);cx+=before[0]-after[0];cz+=before[1]-after[1];redraw();
+    const after=fromScreen(...at);cx+=before[0]-after[0];cz+=before[1]-after[1];
+    if(gesture)panFrame();else redraw();
   }
   function pick(x,z){
     const p=dataHere().terrain, out=level==='outside',buildings=p.filter(f=>f.kind==='building');
@@ -220,12 +225,12 @@ export function makePlanFallback(host,data) {
     const p=local(e);pointers.set(e.pointerId,p);
     if(pointers.size===2){
       const next=twoFingers();if(gesture&&gesture.gap>0&&next.gap>0){
-        cx+=(gesture.mid[0]-next.mid[0])/scale;cz+=(gesture.mid[1]-next.mid[1])/scale;zoom(next.gap/gesture.gap,next.mid);
+        cx+=(gesture.mid[0]-next.mid[0])/scale;cz+=(gesture.mid[1]-next.mid[1])/scale;zoom(next.gap/gesture.gap,next.mid,true);
       }
       gesture=next;
     }else if(pointers.size===1){
       if(press&&!press.moved){if(Math.hypot(p[0]-press.start[0],p[1]-press.start[1])<5)return;press.moved=true;}
-      cx+=(prev[0]-p[0])/scale;cz+=(prev[1]-p[1])/scale;redraw();
+      cx+=(prev[0]-p[0])/scale;cz+=(prev[1]-p[1])/scale;panFrame();
     }
   });
   svg.addEventListener('pointerup',e=>{
@@ -234,10 +239,20 @@ export function makePlanFallback(host,data) {
   });
   svg.addEventListener('pointercancel',e=>{pointers.delete(e.pointerId);press=null;gesture=null;});
   svg.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-Math.max(-240,Math.min(240,e.deltaY))*.002),local(e));},{passive:false});
-  host.dataset.level=level;resize();paint();new ResizeObserver(resize).observe(host);
+  host.dataset.level=level;resize();
+  if(initial.pose){
+    const {target,span}=initial.pose;
+    cx=target[0];cz=target[2];scale=h/span;
+    const label=initial.focus;
+    if(label)focused={x:label.x,z:label.z,name:label.label};
+  }
+  paint();
+  const observer=new ResizeObserver(resize);observer.observe(host);
   return {
     mode:'plan',supports3D:false,data,get level(){return level;},get lastFloor(){return lastFloor;},
-    detailPlan:()=>detailPlan(data,{target:[cx,dataHere().y,cz],direction:[0,1,.05],span:h/scale}),
+    detailPlan:(publicModel=false)=>detailPlan(data,{target:[cx,dataHere().y,cz],direction:[-.29,.94,.62],span:h/scale},publicModel),
+    get focusLabel(){return focused && {x:focused.x,z:focused.z,label:focused.name};},
+    dispose(){cancelAnimationFrame(pending);observer.disconnect();pointers.clear();svg.remove();},
     setReconstruction,
     setMode(value){if(value==='3d')document.dispatchEvent(new CustomEvent('campus-plan-only'));},
     setLevel(id){id=String(id);if(!data.levels[id]||level===id)return;setReconstruction(null);level=id;if(evidence!==undefined)evidence=null;eye=aim=rec=focused=null;if(id!=='outside') lastFloor=id;host.dataset.level=id;paint();},
@@ -245,7 +260,7 @@ export function makePlanFallback(host,data) {
       if(snapshot?.level!=null && String(snapshot.level)!==level)return;
       evidence=readEvidence(snapshot,level);paint();
     },
-    setCoverage(value){cover=Boolean(value);paint();},home,zoom,fit,
+    setCoverage(value){if(cover!==Boolean(value)){cover=Boolean(value);paint();}},home,zoom,fit,
     focus(x,z,label){if(!Number.isFinite(x)||!Number.isFinite(z))return;cx=x;cz=z;scale=Math.max(scale,baseScale()*1.7);focused=label?{x,z,name:label}:null;redraw();},
     setStep(value){stage=value;svg.style.cursor=value?'crosshair':'grab';},
     setSelection(camera,target){eye=camera;aim=target;redraw();},

@@ -152,21 +152,38 @@
     location.replace(root.href);
   }
 
-  async function signIn(view = '') {
+  async function signIn(view = '', {signal} = {}) {
     await configured();
+    if (signal?.aborted) return;
     const initData = launchData || window.Telegram?.WebApp?.initData;
     if (typeof initData === 'string' && initData.length > 0 && initData.length <= 16384) {
-      const response = await request('/api/pages/miniapp', {method: 'POST',
-        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({initData})});
-      if (response.ok) {
-        launchData = null;
-        return saveGrant(await response.json(), view);
-      }
-      if (![400, 401, 404, 409].includes(response.status)) {
-        throw Error('Сервер не подтвердил вход через Архо. Попробуйте позже.');
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      signal?.addEventListener('abort', abort, {once: true});
+      const timeout = setTimeout(abort, 12000);
+      try {
+        const response = await request('/api/pages/miniapp', {method: 'POST', signal: controller.signal,
+          headers: {'Content-Type': 'application/json'}, body: JSON.stringify({initData})});
+        if (response.ok) {
+          const grant = await response.json();
+          if (signal?.aborted) return;
+          launchData = null;
+          return saveGrant(grant, view);
+        }
+        if (![400, 401, 404, 409].includes(response.status)) {
+          throw Error('Сервер не подтвердил вход через Архо. Попробуйте позже.');
+        }
+      } catch (error) {
+        if (signal?.aborted) return;
+        if (controller.signal.aborted) throw Error('Сервер Архо долго не отвечает. Повторите вход позже.');
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', abort);
       }
       // An expired or previously used launch needs a new, interactive Telegram authorization.
     }
+    if (signal?.aborted) return;
     const landing = new URL('auth/start.html', root);
     if (validView(view)) landing.searchParams.set('view', view);
     if (!openExternal(landing)) await begin(view);
@@ -190,6 +207,38 @@
     remove(intent);
     return validView(value);
   }
+  // Only open a fresh, canonical link. Telegram launch data, the bearer and
+  // any return parameters from the current WebView must stay in this tab.
+  function openBrowser(view) {
+    const url = new URL(root.href);
+    url.searchParams.set('view', view === 'photos' ? 'photos' : 'model');
+    if (!openExternal(url)) window.open(url.href, '_blank', 'noopener,noreferrer');
+  }
+  // A downward orbit gesture must not minimise the Mini App. Telegram's
+  // own header and the viewer back button remain available at all times.
+  function holdModelGestures() {
+    let toggle;
+    try {
+      const app = window.Telegram?.WebApp;
+      if (app?.isVerticalSwipesEnabled === false) return;
+      if (app?.disableVerticalSwipes && app?.enableVerticalSwipes) {
+        if (app.isVersionAtLeast && !app.isVersionAtLeast('7.7')) return;
+        toggle = allow => allow ? app.enableVerticalSwipes() : app.disableVerticalSwipes();
+      } else {
+        const proxy = window.TelegramWebviewProxy;
+        if (typeof proxy?.postEvent !== 'function') return;
+        const version = launch.get('tgWebAppVersion');
+        if (version) {
+          const [major, minor] = version.split('.').map(Number);
+          if (major < 7 || (major === 7 && (minor || 0) < 7)) return;
+        }
+        toggle = allow => proxy.postEvent('web_app_setup_swipe_behavior',
+          JSON.stringify({allow_vertical_swipe: allow}));
+      }
+      toggle(false);
+    } catch { return; }
+    return () => { try { toggle(true); } catch { /* bridge is detached */ } };
+  }
   async function finish(fragment) {
     await configured();
     const saved = read(pending);
@@ -209,7 +258,8 @@
     saveGrant(await response.json(), saved.view);
   }
 
-  window.AtlasSession = Object.freeze({ready, fetch: apiFetch, signIn, signOut,
+  window.AtlasSession = Object.freeze({ready, fetch: apiFetch, signIn, signOut, openBrowser, holdModelGestures,
+    canUseMiniApp: () => !!(launchData || window.Telegram?.WebApp?.initData),
     isSignedIn: () => Boolean(member()), consumeIntent});
 
   const page = document.documentElement.dataset.atlasAuth;

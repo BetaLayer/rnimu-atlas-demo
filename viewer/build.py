@@ -56,16 +56,26 @@ def update(path, script, detail=None):
     original = path.read_text()
     s = controls(original)
     blocks = [m for m in re.finditer(r'<script>(.*?)</script>', s, re.S)
-              if 'campus-ready' in m[1] and 'fallback-unseen' in m[1]]
+              if 'campus-ready' in m[1] and 'fallback-unseen' in m[1] and 'frame.srcdoc = ' not in m[1]]
     if len(blocks) != 1:
         raise ValueError(f'Expected the inline application at {path}, got {len(blocks)}')
     block = blocks[0]
     s = s[:block.start(1)] + script + s[block.end(1):]
     if detail and 'frame.srcdoc = ' in s:
-        i = s.index('frame.srcdoc = ') + len('frame.srcdoc = ')
-        s = s[:i] + json.dumps(detail,ensure_ascii=False).replace('<',r'\u003c') + ';' + s[s.index('\n', i):]
-        if 'campusModel:bytes}' in s:
-            s = once(s, 'campusModel:bytes}', """campusModel:bytes, campusPlan:window.campusMap?.detailPlan?.(), campusLevel:state.level}""")
+        shell = (HERE / 'scene-shell.html').read_text().strip()
+        i = s.index('<dialog id="campus-scene"')
+        s = s[:i] + shell + s[s.index('</style>', i)+8:]
+        begin, end = '  // BEGIN SCENE HOST', '  // END SCENE HOST'
+        if begin not in s:
+            i = s.index('  const sceneDialog = ')
+            j = s.index('  async function refreshCoverage(', i)
+            s = s[:i] + begin + '\n' + end + '\n\n' + s[j:]
+        controller = once((HERE / 'scene-host.js').read_text(), '/* VIEWER_DOCUMENT */',
+                          json.dumps(detail,ensure_ascii=False).replace('<',r'\u003c'))
+        s = s[:s.index(begin)] + begin + '\n' + controller + s[s.index(end):]
+        starter = "    if (window.campusMap.mode === 'plan') state.mode = 'plan';"
+        if starter not in s:
+            s = once(s, '    mapInitialized=true;', '    mapInitialized=true;\n' + starter)
     if s != original:
         path.write_text(s)
     print(path, 'updated' if s!=original else 'unchanged')
