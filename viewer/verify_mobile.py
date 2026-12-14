@@ -159,6 +159,11 @@ def run(browser, root, glb, shots=None):
     page.click('#open-campus-scene')
     selected=opened('base')
     expect(selected.locator('.room-number[text-decoration=underline]')).to_have_text('4009.1')
+    for key,label in (('entry','Главный корпус'),('court','Внутренний двор')):
+        expect(selected.locator('#views-choice option[value="'+key+'"]')).to_have_text(label)
+        selected.select_option('#views-choice',key)
+        expect(selected.locator('canvas')).to_have_attribute('data-level','outside')
+        shot('guest-'+key)
     close()
     page.evaluate('campusMap.home()')
     print('PASS all floors, progressive labels in a fixed corridor',counts,'search highlight in plan and model')

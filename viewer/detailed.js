@@ -180,6 +180,12 @@ async function start() {
   model.updateMatrixWorld(true);
   const nativeWalls = !!model.getObjectByName('partitions');
   const portal=inspectPortal(model);
+  if(basic){
+    // The map includes the gallery but not the surveyed entrances. At the
+    // detailed camera positions a tree crown and a plain wall fill the view.
+    menu.querySelector('[value="entry"]').textContent='Главный корпус';
+    menu.querySelector('[value="court"]').textContent='Внутренний двор';
+  }
 
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
@@ -434,8 +440,10 @@ async function start() {
     inside=false;atDoor=false;overhead=false;
     if(portal)portal.leaf.rotation.y=0;
     const views={
-      entry:{eye:v(186,4.3,-27.5),target:v(189.5,3.25,-.2),fov:51},
-      court:{eye:v(125.6,4.5,58.5),target:v(101.5,5.9,40),fov:53},
+      entry:basic?{eye:v(122,50,-83),target:v(166,8,9),fov:49}:
+        {eye:v(186,4.3,-27.5),target:v(189.5,3.25,-.2),fov:51},
+      court:basic?{eye:v(168,94,112),target:v(114,10,26),fov:53}:
+        {eye:v(125.6,4.5,58.5),target:v(101.5,5.9,40),fov:53},
       mural:{eye:v(101.6,9.25,4.3),target:v(119.5,10.1,9.9),fov:62}
     };
     const target=views[name];
@@ -443,7 +451,7 @@ async function start() {
     target.fov*=camera.aspect<.8?1.19:1;
     sync(name==='mural'?'2':'outside');
     section.move('outside',render);
-    fly(target,850,()=>{},name);
+    fly(target,850,()=>{},basic && name!=='mural'?'':name);
   }
   // The door is a shared point in world coordinates, not a second model.
   // Align with the jamb before crossing, then look back into the new space.
